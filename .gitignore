@@ -1,0 +1,11 @@
+# Secrets — never commit live configuration
+config/config.json
+config/api_keys.txt
+config/nodes.json
+config/nodes_health.json
+
+# Runtime artifacts
+errors/
+logs/
+*.tmp
+*.log

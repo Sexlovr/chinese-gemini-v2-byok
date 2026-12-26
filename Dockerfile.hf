@@ -1,0 +1,46 @@
+# Hugging Face Space (Docker SDK) — builds from Go source on go-dev-mode branch.
+#
+# In the Space you only need TWO files: this one (as `Dockerfile`) and a `README.md`
+# with HF frontmatter. The repo is cloned at runtime via the GIT_PAT secret,
+# Go source is compiled, then start.sh runs the binary on :7860.
+FROM golang:1.26-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 user
+WORKDIR /app
+
+ENV REPO=Sexlovr/chinese-gemini \
+    REPO_BRANCH=go-dev-mode
+
+# Clone and build
+RUN set -e; \
+    git clone --depth 1 --branch "${REPO_BRANCH}" "https://github.com/${REPO}.git" . && \
+    go build -o app ./cmd/vproxy
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 user
+WORKDIR /app
+RUN chown -R user:user /app
+USER user
+
+ENV HOME=/home/user \
+    PORT=7860
+
+# Copy built binary and supporting files from builder
+COPY --from=builder /app/app /app/app
+COPY --from=builder /app/start.sh /app/start.sh
+COPY --from=builder /app/entrypoint.hf.sh /app/entrypoint.hf.sh
+COPY --from=builder /app/config /app/config
+COPY --from=builder /app/static /app/static
+COPY --from=builder /app/bg.jpg /app/bg.jpg
+
+RUN chmod +x /app/app /app/start.sh
+
+EXPOSE 7860
+CMD ["sh", "/app/entrypoint.hf.sh"]

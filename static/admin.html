@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Gateway · Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=JetBrains+Mono:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0b0e14; --bg2: #10141d; --bg3: #161c28;
+  --bd: #1f2736; --bd2: #283245;
+  --tx: #c8d6e5; --tx2: #72849a; --tx3: #425268;
+  --ac: #00e5a0; --ac2: #00b87d; --ac3: rgba(0,229,160,.08);
+  --red: #ff4d6a; --red2: rgba(255,77,106,.1);
+  --yel: #f0c040; --blue: #4d9fff; --purple: #a855f7;
+  --glow: 0 0 20px rgba(0,229,160,.15);
+  --shadow: 0 8px 32px rgba(0,0,0,.5);
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --sans: 'Syne', system-ui, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0 }
+html, body { height: 100% }
+body {
+  font-family: var(--mono); background: var(--bg); color: var(--tx); font-size: 13px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased; position: relative;
+}
+body::before {
+  content: ''; position: fixed; inset: 0;
+  background:
+    radial-gradient(circle at 10% 20%, rgba(0,229,160,.06) 0%, transparent 40%),
+    radial-gradient(circle at 90% 80%, rgba(77,159,255,.05) 0%, transparent 40%),
+    linear-gradient(rgba(0,229,160,.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,229,160,.018) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+  pointer-events: none; z-index: 0;
+}
+::-webkit-scrollbar { width: 4px; height: 4px }
+::-webkit-scrollbar-thumb { background: var(--bd2); border-radius: 2px }
+a { color: var(--ac); text-decoration: none }
+button { font-family: var(--mono); cursor: pointer }
+code { color: var(--ac); font-size: 12px; background: var(--ac3); padding: 1px 6px; border-radius: 4px }
+input, select, textarea {
+  font-family: var(--mono); background: var(--bg); color: var(--tx); border: 1px solid var(--bd2);
+  border-radius: 8px; padding: 9px 12px; font-size: 13px; outline: none; width: 100%; transition: all .15s;
+}
+textarea { min-height: 120px; resize: vertical; background: linear-gradient(180deg, rgba(0,229,160,.02), transparent), var(--bg) }
+input:focus, select:focus, textarea:focus { border-color: rgba(0,229,160,.4); box-shadow: 0 0 0 3px rgba(0,229,160,.08) }
+select option { background: var(--bg3) }
+label { display: block; font-size: 11px; color: var(--tx2); text-transform: uppercase; letter-spacing: .1em; margin-bottom: 6px }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 6px; background: transparent; color: var(--tx2); border: 1px solid var(--bd2); border-radius: 8px; padding: 8px 16px; font-size: 12px; font-family: var(--mono); transition: all .15s }
+.btn:hover { border-color: var(--tx3); color: var(--tx) }
+.btn-primary { background: var(--ac); color: #000; border-color: var(--ac); font-weight: 600 }
+.btn-primary:hover { background: var(--ac2); border-color: var(--ac2); color: #000 }
+.btn-danger { color: var(--tx3) }
+.btn-danger:hover { border-color: var(--red); color: var(--red); background: var(--red2) }
+.btn-sm { padding: 5px 10px; font-size: 11px; border-radius: 6px }
+.btn:disabled { opacity: .35; cursor: not-allowed }
+
+/* Login */
+.login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; position: relative; z-index: 1 }
+.login-card { width: 100%; max-width: 400px; background: var(--bg2); border: 1px solid var(--bd); border-radius: 16px; padding: 40px; position: relative; box-shadow: var(--shadow) }
+.login-card::before { content: ''; position: absolute; top: -1px; left: 20px; right: 20px; height: 2px; background: var(--ac); border-radius: 0 0 2px 2px; box-shadow: var(--glow) }
+.login-logo { display: flex; align-items: center; gap: 12px; margin-bottom: 28px }
+.login-logo .ico { width: 42px; height: 42px; background: var(--ac3); border: 1px solid rgba(0,229,160,.3); border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; box-shadow: var(--glow) }
+.login-logo h1 { font-family: var(--sans); font-size: 20px; font-weight: 800; color: #fff }
+.login-card form { display: flex; flex-direction: column; gap: 14px }
+.err-msg { color: var(--red); font-size: 11px }
+
+/* App Layout */
+.app { display: none; position: relative; z-index: 1 }
+.topbar { border-bottom: 1px solid var(--bd); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; background: rgba(16,20,29,.85); backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 10; gap: 12px; flex-wrap: wrap }
+.brand { display: flex; align-items: center; gap: 11px }
+.brand-ico { width: 34px; height: 34px; background: var(--ac3); border: 1px solid rgba(0,229,160,.25); border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 16px }
+.brand-txt { font-family: var(--sans); font-size: 16px; font-weight: 800; color: #fff }
+.brand-txt span { color: var(--tx3); font-size: 11px; font-family: var(--mono); font-weight: 400; margin-left: 8px }
+.topbar-r { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+
+.top-status { display: flex; align-items: center; gap: 10px; background: rgba(0,229,160,.045); border: 1px solid rgba(0,229,160,.14); border-radius: 8px; padding: 5px 10px; color: var(--tx2); font-size: 11px }
+.top-status.off { background: rgba(255,255,255,.015); border-color: var(--bd2) }
+.ab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ac); box-shadow: 0 0 6px var(--ac) }
+.top-status.off .ab-dot { background: var(--tx3); box-shadow: none }
+
+/* Tabs */
+.tabs { display: flex; border-bottom: 1px solid var(--bd); padding: 0 24px; background: var(--bg2); gap: 4px; flex-wrap: wrap }
+.tab { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 12px 16px; margin-bottom: -1px; color: var(--tx2); font-size: 11px; font-family: var(--mono); letter-spacing: .1em; text-transform: uppercase; font-weight: 500; transition: all .15s; cursor: pointer }
+.tab:hover { color: var(--tx) }
+.tab.active { color: var(--ac); border-bottom-color: var(--ac) }
+
+/* Main */
+.main { padding: 24px; max-width: 1200px; margin: 0 auto }
+.panel { display: none }
+.panel.active { display: block; animation: fi .2s ease }
+@keyframes fi { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: translateY(0) } }
+
+/* Cards & Metrics */
+.section { background: var(--bg2); border: 1px solid var(--bd); border-radius: 12px; margin-bottom: 18px; overflow: hidden }
+.s-hd { display: flex; align-items: flex-start; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--bd); background: var(--bg3) }
+.s-title { font-family: var(--sans); font-size: 14px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px }
+.s-sub { font-size: 11px; color: var(--tx3); margin-top: 3px }
+.s-body { padding: 18px }
+
+/* Metric KPI Cards */
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 18px }
+.kpi-card { background: var(--bg2); border: 1px solid var(--bd); border-radius: 12px; padding: 16px; position: relative; overflow: hidden }
+.kpi-card::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--ac) }
+.kpi-card.blue::after { background: var(--blue) }
+.kpi-card.purple::after { background: var(--purple) }
+.kpi-card.red::after { background: var(--red) }
+.kpi-lbl { font-size: 10px; color: var(--tx2); text-transform: uppercase; letter-spacing: .1em }
+.kpi-val { font-family: var(--sans); font-size: 26px; font-weight: 800; color: #fff; margin: 4px 0 2px }
+.kpi-sub { font-size: 10px; color: var(--tx3) }
+
+/* Progress bar for model usage */
+.progress-bg { height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; margin-top: 6px }
+.progress-bar { height: 100%; background: var(--ac); border-radius: 3px; transition: width .3s }
+
+/* Tables */
+.table { width: 100%; border-collapse: collapse; font-size: 12px }
+.table th { text-align: left; padding: 10px 12px; color: var(--tx3); font-size: 10px; font-weight: 500; letter-spacing: .15em; text-transform: uppercase; border-bottom: 1px solid var(--bd) }
+.table td { padding: 10px 12px; border-bottom: 1px solid var(--bd) }
+.table tr:last-child td { border-bottom: none }
+.table tr:hover td { background: rgba(255,255,255,.012) }
+
+/* Image Gallery Grid */
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; margin-top: 14px }
+.gallery-card { background: var(--bg3); border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column }
+.gallery-card img { width: 100%; height: auto; display: block; object-fit: cover }
+.gallery-meta { padding: 10px; display: flex; justify-content: space-between; align-items: center }
+
+/* Code Snippet Box */
+.code-box { background: var(--bg); border: 1px solid var(--bd2); border-radius: 8px; padding: 14px; position: relative; font-family: var(--mono); font-size: 12px; overflow-x: auto; white-space: pre }
+.copy-btn { position: absolute; top: 10px; right: 10px }
+
+/* Grid */
+.grid { display: grid; gap: 14px; grid-template-columns: 1fr 1fr }
+.grid .full { grid-column: 1 / -1 }
+@media(max-width: 680px) { .grid { grid-template-columns: 1fr } }
+
+/* Toast */
+.toast-wrap { position: fixed; bottom: 24px; right: 24px; z-index: 9999; display: flex; flex-direction: column; gap: 8px }
+.toast { background: var(--bg3); border: 1px solid var(--bd2); border-left: 2px solid var(--ac); border-radius: 8px; padding: 10px 14px; min-width: 220px; font-size: 12px; box-shadow: var(--shadow) }
+.toast.ok { border-left-color: var(--ac) }
+.toast.err { border-left-color: var(--red) }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="loginView" class="login-wrap">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="ico">⬡</div>
+      <div><h1>AI Gateway</h1><p>Control Dashboard</p></div>
+    </div>
+    <form id="loginForm">
+      <div class="field">
+        <label for="pw">Admin Password</label>
+        <input type="password" id="pw" autocomplete="current-password" autofocus required placeholder="••••••••">
+      </div>
+      <div class="err-msg" id="loginErr" style="display:none"></div>
+      <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center;padding:11px;">Login →</button>
+    </form>
+  </div>
+</div>
+
+<!-- APP -->
+<div class="app" id="appView">
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-ico">⬡</div>
+      <div class="brand-txt">AI Gateway <span>// control</span></div>
+    </div>
+    <div class="topbar-r">
+      <div class="top-status off" id="activeBar">
+        <span class="ab-dot"></span>
+        <span id="activeLabel">No Active Nodes</span>
+        <button class="btn btn-sm btn-danger" id="stopBtn" onclick="stopService()" style="display:none;">Stop & Direct</button>
+      </div>
+      <div class="btn btn-sm" id="portBadge">—</div>
+      <button class="btn btn-sm" onclick="logout()">Logout</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="analytics">📊 Analytics</button>
+    <button class="tab" data-tab="image-gen">🎨 Image Playground</button>
+    <button class="tab" data-tab="server">⚙ System</button>
+    <button class="tab" data-tab="keys">🔑 API Keys</button>
+    <button class="tab" data-tab="models">🤖 Models</button>
+    <button class="tab" data-tab="forward">📡 Nodes & Pool</button>
+    <button class="tab" data-tab="telemetry">🔥 Telemetry</button>
+    <button class="tab" data-tab="docs">📖 Documentation</button>
+  </div>
+
+  <div class="main">
+
+    <!-- ═══ ANALYTICS (NEW) ═══ -->
+    <div class="panel active" id="panel-analytics">
+      <div class="metrics-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Total API Calls</div>
+          <div class="kpi-val" id="kpiCalls">0</div>
+          <div class="kpi-sub" id="kpiCallBreakdown">0 Stream · 0 Non-stream</div>
+        </div>
+        <div class="kpi-card blue">
+          <div class="kpi-lbl">Input Tokens</div>
+          <div class="kpi-val" id="kpiPromptTokens">0</div>
+          <div class="kpi-sub">Prompt tokens processed</div>
+        </div>
+        <div class="kpi-card purple">
+          <div class="kpi-lbl">Output Tokens</div>
+          <div class="kpi-val" id="kpiCompletionTokens">0</div>
+          <div class="kpi-sub">Completion tokens generated</div>
+        </div>
+        <div class="kpi-card red">
+          <div class="kpi-lbl">Error Rate</div>
+          <div class="kpi-val" id="kpiErrorRate">0%</div>
+          <div class="kpi-sub" id="kpiErrorCount">0 Errors · 0 Rate Limits (429)</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="s-hd">
+          <div><div class="s-title">📊 Per-Model Usage Breakdown</div><div class="s-sub">Requests and token consumption per model.</div></div>
+          <button class="btn btn-sm" onclick="loadMetrics()">Refresh</button>
+        </div>
+        <div class="s-body">
+          <table class="table">
+            <thead>
+              <tr><th>Model</th><th>Requests</th><th>Prompt Tokens</th><th>Completion Tokens</th><th>Errors</th></tr>
+            </thead>
+            <tbody id="modelUsageTbody">
+              <tr><td colspan="5" style="text-align:center;color:var(--tx3)">No model calls recorded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="s-hd">
+          <div><div class="s-title">🚨 Live Error Log</div><div class="s-sub">100 most recent error events recorded asynchronously.</div></div>
+          <button class="btn btn-sm btn-danger" onclick="resetStats()">Reset Metrics</button>
+        </div>
+        <div class="s-body">
+          <table class="table">
+            <thead>
+              <tr><th>Time</th><th>Status</th><th>Model</th><th>Path</th><th>Message</th></tr>
+            </thead>
+            <tbody id="errorLogTbody">
+              <tr><td colspan="5" style="text-align:center;color:var(--tx3)">No error logs recorded.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ IMAGE PLAYGROUND (NEW) ═══ -->
+    <div class="panel" id="panel-image-gen">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🎨 Image Generation Playground</div><div class="s-sub">Generate images using Gemini multimodal image models.</div></div></div>
+        <div class="s-body">
+          <div class="grid">
+            <div class="field full">
+              <label>Prompt</label>
+              <textarea id="imgPrompt" placeholder="A futuristic glowing cybernetic panther in a dark neon alley..."></textarea>
+            </div>
+            <div class="field">
+              <label>Model</label>
+              <select id="imgModel">
+                <option value="gemini-2.5-flash-image">gemini-2.5-flash-image</option>
+                <option value="gemini-3.1-flash-image">gemini-3.1-flash-image</option>
+                <option value="gemini-3-pro-image">gemini-3-pro-image</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Aspect Ratio</label>
+              <select id="imgRatio">
+                <option value="1:1">1:1 (Square)</option>
+                <option value="16:9">16:9 (Landscape)</option>
+                <option value="9:16">9:16 (Portrait)</option>
+                <option value="4:3">4:3</option>
+                <option value="3:4">3:4</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Parallel Calls (Images)</label>
+              <select id="imgCount">
+                <option value="1">1 Image Call</option>
+                <option value="2">2 Parallel Image Calls</option>
+                <option value="4">4 Parallel Image Calls</option>
+                <option value="8">8 Parallel Image Calls</option>
+                <option value="12">12 Parallel Image Calls</option>
+              </select>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnGenImg" onclick="generateImage()">✨ Generate Image</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🖼️ Generated Output</div></div></div>
+        <div class="s-body">
+          <div class="gallery-grid" id="imageGallery">
+            <div style="grid-column: 1/-1; text-align: center; color: var(--tx3); padding: 24px;">Generated images will appear here.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ SERVER ═══ -->
+    <div class="panel" id="panel-server">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🚀 Server Configuration</div><div class="s-sub">Basic system and network settings.</div></div></div>
+        <div class="s-body">
+          <div class="grid">
+            <div class="field"><label>API Port</label><input type="number" id="port_api"></div>
+            <div class="field"><label>Admin Password</label><input type="password" id="newPw" placeholder="Minimum 6 characters"></div>
+            <div class="field"><label>Upstream Retries</label><input type="number" id="max_retries" placeholder="10"><div class="fhint">Number of retries when an upstream request fails (total attempts = retries + 1)</div></div>
+            <div class="field"><label>Concurrency (Top-K Nodes)</label><input type="number" id="parallel_node_top_k" placeholder="8"><div class="fhint">Number of nodes allowed to compete concurrently in parallel pool</div></div>
+            <div class="field"><label>Max Candidate Limit (n)</label><input type="number" id="max_n" placeholder="8"><div class="fhint">Upper limit of n for chat (returning multiple candidates at a time)</div></div>
+            <div class="field"><label>Outbound Proxy URL</label><input type="text" id="proxy_url" placeholder="http://127.0.0.1:1080"><div class="fhint">Optional global egress proxy URL for direct requests</div></div>
+          </div>
+          <div class="field" style="margin-top:14px">
+            <label>☁️ Relay Proxy URLs</label>
+            <div style="display:flex;gap:8px;align-items:stretch;">
+              <textarea id="cf_proxy_url" rows="2" placeholder="https://relay1.example.com, https://relay2.example.com" style="flex:1;resize:vertical"></textarea>
+              <button class="btn" style="white-space:nowrap" onclick="testCFWorkers()">🔍 Test</button>
+            </div>
+            <div class="fhint">Comma-separated relay URLs for IP-pool variety. Round-robin rotation. Optional per-relay secret: <code>https://relay.dev/?key=SECRET</code>. Leave empty for direct connection. Persists via <code>/data</code>.</div>
+            <div id="cfTestResult" style="display:none;margin-top:8px;font-size:12px"></div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+            <div class="field" style="flex:2;min-width:220px"><label>🧅 Tor Relay URLs</label><textarea id="tor_proxy_url" rows="2" placeholder="https://tor-relay1.up.railway.app, https://tor-relay2.onrender.com" style="flex:1;resize:vertical"></textarea><div class="fhint">Comma-separated Tor relay URLs — each URL expands into N racing copies</div></div>
+            <div class="field" style="flex:1;min-width:100px"><label>Copies Per URL</label><input type="number" id="tor_copies" min="1" max="8" placeholder="3"><div class="fhint">Racing slots per Tor URL (1-8)</div></div>
+          </div>
+          <div class="toggle-row" style="margin-top:10px">
+            <div class="toggle-info"><div class="t-title">🧅 Tor No-Cooldown (tor_no_cooldown)</div><div class="t-sub">Exempt Tor candidates from relay benching. Tor's transient errors are circuit-rotation noise, not dead-relay signals — the next request rides a fresh NEWNYM exit anyway.</div></div>
+            <label class="tog"><input type="checkbox" id="tor_no_cooldown" checked><span class="tog-track"><span class="tog-thumb"></span></span></label>
+          </div>
+          <div class="toggle-row" style="margin-top:10px">
+            <div class="toggle-info"><div class="t-title">🔥 Token Pre-warm (token_prewarm_enabled)</div><div class="t-sub">Background-mint reCAPTCHA tokens per relay so probes skip the anchor+reload round-trip — big TTFT win. Caps at token_prewarm_per_relay tokens per racer.</div></div>
+            <label class="tog"><input type="checkbox" id="token_prewarm_enabled"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+          </div>
+          <div class="field" style="margin-top:10px;max-width:200px"><label>Prewarm Pool Per Relay</label><input type="number" id="token_prewarm_per_relay" min="0" max="5" placeholder="2"><div class="fhint">Warm tokens buffered per racing candidate (0-5)</div></div>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">⚡ Concurrent Request Pool (parallel_pool_enabled)</div><div class="t-sub">Simultaneously request multiple healthy nodes and accept the first chunk upon arrival to reduce latency.</div></div>
+              <label class="tog"><input type="checkbox" id="parallel_pool_enabled"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">🚫 Forced Non-Flow (force_non_stream)</div><div class="t-sub">Degrade all streaming requests (stream=true) to non-streaming requests.</div></div>
+              <label class="tog"><input type="checkbox" id="force_non_stream"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">🔢 Anti-429 Random Number Injection (anti429_enabled)</div><div class="t-sub">Injecting random number strings into requests weakens upstream 429/cache hits.</div></div>
+              <label class="tog"><input type="checkbox" id="anti429_enabled"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+            <div class="field" style="padding:0 2px">
+              <label>Anti-429 Injection Target</label>
+              <select id="anti429_target">
+                <option value="system">System (Beginning of System Instruction)</option>
+                <option value="user">User (Beginning of First User Message)</option>
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">🛡️ Anti-Tracking (anti_tracking)</div><div class="t-sub">Remove request features and headers that may be used for behavior tracking.</div></div>
+              <label class="tog"><input type="checkbox" id="anti_tracking"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">✂️ Remove maxOutputTokens (drop_max_tokens)</div><div class="t-sub">Remove the output token cap, allowing the model to output freely.</div></div>
+              <label class="tog"><input type="checkbox" id="drop_max_tokens"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info"><div class="t-title">🐛 Debug Log (debug)</div><div class="t-sub">Enable more detailed error and load debugging logs.</div></div>
+              <label class="tog"><input type="checkbox" id="debug"><span class="tog-track"><span class="tog-thumb"></span></span></label>
+            </div>
+          </div>
+          <div class="actions" style="margin-top:18px"><button class="btn btn-primary" onclick="saveSettings()">Save Settings</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ API KEYS ═══ -->
+    <div class="panel" id="panel-keys">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🔑 API Keys</div><div class="s-sub">Manage client access keys (sk-...).</div></div></div>
+        <div class="s-body">
+          <div class="grid">
+            <div class="field"><label>Name</label><input type="text" id="key_name" placeholder="my-client"></div>
+            <div class="field"><label>Key Value</label><input type="text" id="key_value" placeholder="sk-123456"></div>
+          </div>
+          <div class="actions"><button class="btn btn-primary" onclick="addKey()">＋ Add Key</button></div>
+          <div class="sub-list" id="keysList" style="margin-top:18px"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ MODELS ═══ -->
+    <div class="panel" id="panel-models">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🤖 Models List</div></div></div>
+        <div class="s-body">
+          <div class="grid">
+            <div class="field"><label>Add Model ID</label><input type="text" id="new_model_id" placeholder="gemini-2.5-pro"></div>
+            <div style="display:flex;align-items:flex-end"><button class="btn btn-primary" onclick="addModel()">＋ Add</button></div>
+          </div>
+          <table class="table" style="margin-top:18px">
+            <thead><tr><th>Model ID</th><th></th></tr></thead>
+            <tbody id="modelsTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ NODES ═══ -->
+    <div class="panel" id="panel-forward">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">📥 Node Import & Unified Pool</div></div></div>
+        <div class="s-body">
+          <div class="subtabs">
+            <button class="subtab active" data-import-tab="subscription">Subscriptions</button>
+            <button class="subtab" data-import-tab="clipboard">Clipboard</button>
+          </div>
+          <div class="import-pane active" id="import-subscription">
+            <textarea id="sub_urls" placeholder="Paste subscription URLs..."></textarea>
+            <div class="actions"><button class="btn btn-primary" onclick="addSubscriptionsBatch()">＋ Add Subscriptions</button></div>
+            <div class="sub-list" id="subList" style="margin-top:14px"></div>
+          </div>
+          <div class="import-pane" id="import-clipboard">
+            <textarea id="nodePasteText" placeholder="Paste vmess:// / vless:// / trojan:// / ss:// ..."></textarea>
+            <div class="actions"><button class="btn btn-primary" onclick="importNodeText()">Import Nodes</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ TELEMETRY (NEW) ═══ -->
+    <div class="panel" id="panel-telemetry">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🔥 Token Prewarm & Relay Health</div><div class="s-sub">Per-relay pool telemetry: pull/hit/miss counts, invalid-token rejections, mint errors, warm depth. Auto-refresh 5s.</div></div><button class="btn" onclick="loadPrewarmStats()">🔄 Refresh</button></div>
+        <div class="s-body">
+          <table class="table">
+            <thead>
+              <tr><th>Relay</th><th>Pulls</th><th>Hits</th><th>Misses</th><th>Invalid Tok</th><th>Mint Errs</th><th>Warm / Cfg</th></tr>
+            </thead>
+            <tbody id="prewarmTbody">
+              <tr><td colspan="7" style="text-align:center;color:var(--muted)">loading…</td></tr>
+            </tbody>
+          </table>
+          <div class="fhint" style="margin-top:8px">Hits = probe pulled a warm token (no mint wait). Misses = pool empty, synchronous mint fallback. Invalid Tok = Google rejected a stale token — these should be near-zero after the 75s freshness gate.</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🪑 Relay Benching</div><div class="s-sub">Relays failing 3+ consecutive probes sit out for 30s. Direct IP is never benched.</div></div></div>
+        <div class="s-body">
+          <div class="field" style="margin-bottom:14px">
+            <label>⚡ No-Cooldown Relays</label>
+            <div style="display:flex;gap:8px;align-items:stretch">
+              <textarea id="no_cooldown_relays" rows="2" placeholder="https://relay.z.ai, https://vertex-proxy.acc1.workers.dev" style="flex:1;resize:vertical"></textarea>
+              <button class="btn" style="white-space:nowrap" onclick="saveNoCooldown()">💾 Save</button>
+            </div>
+            <div class="fhint">Comma-separated relays exempt from benching — for providers whose transient errors are noise (z.ai, Cloudflare cold starts), not dead-relay signals. Tor is exempt via its own toggle in Settings. Edit + press Save.</div>
+            <div id="noCooldownStatus" style="display:none;margin-top:6px;font-size:12px"></div>
+          </div>
+          <table class="table">
+            <thead>
+              <tr><th>Relay</th><th>Consec Fails</th><th>Last Fail Msg</th><th>Status</th></tr>
+            </thead>
+            <tbody id="benchTbody">
+              <tr><td colspan="4" style="text-align:center;color:var(--muted)">loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ DOCS (NEW) ═══ -->
+    <div class="panel" id="panel-docs">
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🚀 Quick Start Example (cURL)</div></div></div>
+        <div class="s-body">
+          <div class="code-box" id="curlSnippet">curl http://127.0.0.1:7860/v1/chat/completions \
+  -H "Authorization: Bearer sk-your-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-2.5-flash-high-search",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="s-hd"><div><div class="s-title">🏷️ Model Suffix Reference</div></div></div>
+        <div class="s-body">
+          <table class="table">
+            <thead>
+              <tr><th>Suffix</th><th>Feature</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>-high</code></td><td>High Thinking</td><td>Sets thinking level to HIGH</td></tr>
+              <tr><td><code>-medium</code></td><td>Medium Thinking</td><td>Sets thinking level to MEDIUM</td></tr>
+              <tr><td><code>-low</code></td><td>Low Thinking</td><td>Sets thinking level to LOW</td></tr>
+              <tr><td><code>-minimal</code></td><td>Minimal Thinking</td><td>Sets thinking level to MINIMAL</td></tr>
+              <tr><td><code>-off</code></td><td>Thinking Off</td><td>Disables thinking process</td></tr>
+              <tr><td><code>-search</code></td><td>Google Search</td><td>Injects Google Search tool for live web retrieval</td></tr>
+              <tr><td><code>-fakestream</code></td><td>Fakestream Mode</td><td>Collects full non-stream response then streams as SSE</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script>
+const TOKEN_KEY = 'vp_admin_token';
+let token = localStorage.getItem(TOKEN_KEY) || '';
+
+function showToast(msg, type='info') {
+  const wrap = document.getElementById('toastWrap');
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(()=>{ el.style.opacity='0'; el.style.transition='opacity .25s'; }, 2800);
+  setTimeout(()=>el.remove(), 3100);
+}
+
+function apiBase() {
+  const p = window.location.pathname;
+  const marker = '/admin';
+  const idx = p.lastIndexOf(marker);
+  return idx >= 0 ? p.slice(0, idx) : '';
+}
+
+function apiPath(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  return apiBase() + (path.startsWith('/') ? path : '/' + path);
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (token) opts.headers['Authorization'] = 'Bearer ' + token;
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const targetURL = apiPath(path);
+  const res = await fetch(targetURL, opts);
+  if (res.status === 401 && !path.includes('/login')) {
+    token = '';
+    localStorage.removeItem(TOKEN_KEY);
+    showLogin();
+    throw new Error('Session expired. Please log in again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.detail || data.message || ('HTTP ' + res.status));
+  return data;
+}
+
+function showLogin() {
+  document.getElementById('loginView').style.display = 'flex';
+  document.getElementById('appView').style.display = 'none';
+}
+
+function showApp() {
+  document.getElementById('loginView').style.display = 'none';
+  document.getElementById('appView').style.display = 'block';
+  loadAll();
+}
+
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pwInput = document.getElementById('pw');
+  const pw = pwInput.value.trim();
+  const errEl = document.getElementById('loginErr');
+  errEl.style.display = 'none';
+  try {
+    const j = await api('POST', '/api/admin/login', { password: pw });
+    token = j.token;
+    localStorage.setItem(TOKEN_KEY, token);
+    pwInput.value = '';
+    showApp();
+  } catch(err) {
+    errEl.textContent = err.message || 'Login failed';
+    errEl.style.display = 'block';
+  }
+});
+
+function logout() {
+  token = '';
+  localStorage.removeItem(TOKEN_KEY);
+  showLogin();
+}
+
+let telemetryTimer = null;
+document.addEventListener('DOMContentLoaded', () => {
+  const el = document.getElementById('no_cooldown_relays');
+  if (el) el.addEventListener('input', () => { el.dataset.dirty = '1'; });
+});
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    document.getElementById('panel-' + t.dataset.tab).classList.add('active');
+    // Telemetry tab: load on entry and auto-refresh every 5s while visible.
+    if (t.dataset.tab === 'telemetry') {
+      loadPrewarmStats();
+      if (telemetryTimer) clearInterval(telemetryTimer);
+      telemetryTimer = setInterval(loadPrewarmStats, 5000);
+    } else if (telemetryTimer) {
+      clearInterval(telemetryTimer);
+      telemetryTimer = null;
+    }
+  });
+});
+
+async function loadAll() {
+  loadMetrics();
+  loadSettings();
+  loadKeys();
+  loadModels();
+  loadSubscriptions();
+}
+
+async function loadMetrics() {
+  try {
+    const m = await api('GET', '/api/admin/metrics');
+    document.getElementById('kpiCalls').textContent = m.requests_total || 0;
+    document.getElementById('kpiCallBreakdown').textContent = `${m.requests_stream || 0} Stream · ${m.requests_nonstream || 0} Non-stream`;
+    document.getElementById('kpiPromptTokens').textContent = (m.prompt_tokens || 0).toLocaleString();
+    document.getElementById('kpiCompletionTokens').textContent = (m.completion_tokens || 0).toLocaleString();
+
+    const errRate = m.requests_total > 0 ? ((m.requests_errors / m.requests_total) * 100).toFixed(1) : 0;
+    document.getElementById('kpiErrorRate').textContent = errRate + '%';
+    document.getElementById('kpiErrorCount').textContent = `${m.requests_errors || 0} Errors · ${m.requests_429 || 0} Rate Limits (429)`;
+
+    // Render per-model breakdown
+    const modelTbody = document.getElementById('modelUsageTbody');
+    modelTbody.innerHTML = '';
+    if (m.model_usage && m.model_usage.length > 0) {
+      m.model_usage.forEach(u => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><code>${u.model}</code></td><td>${u.requests}</td><td>${u.prompt_tokens.toLocaleString()}</td><td>${u.completion_tokens.toLocaleString()}</td><td>${u.errors}</td>`;
+        modelTbody.appendChild(tr);
+      });
+    } else {
+      modelTbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--tx3)">No model calls recorded yet.</td></tr>';
+    }
+
+    // Render live error log
+    const errTbody = document.getElementById('errorLogTbody');
+    errTbody.innerHTML = '';
+    if (m.error_logs && m.error_logs.length > 0) {
+      m.error_logs.slice().reverse().forEach(e => {
+        const tr = document.createElement('tr');
+        const timeStr = new Date(e.timestamp).toLocaleTimeString();
+        tr.innerHTML = `<td>${timeStr}</td><td><span style="color:var(--red)">${e.status_code}</span></td><td><code>${e.model || '-'}</code></td><td>${e.path}</td><td>${e.message}</td>`;
+        errTbody.appendChild(tr);
+      });
+    } else {
+      errTbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--tx3)">No error logs recorded.</td></tr>';
+    }
+  } catch(e) {}
+}
+
+async function resetStats() {
+  if (!confirm('Reset all analytics counters and logs?')) return;
+  try {
+    await api('POST', '/api/admin/stats/reset');
+    loadMetrics();
+    showToast('Analytics reset successfully', 'ok');
+  } catch(e) { showToast(e.message, 'err'); }
+}
+
+async function generateImage() {
+  const prompt = document.getElementById('imgPrompt').value.trim();
+  const model = document.getElementById('imgModel').value;
+  const ratio = document.getElementById('imgRatio').value;
+  const count = parseInt(document.getElementById('imgCount').value, 10) || 1;
+  if (!prompt) { showToast('Please enter a prompt', 'err'); return; }
+
+  const btn = document.getElementById('btnGenImg');
+  btn.disabled = true;
+  btn.textContent = `Generating ${count} image(s)...`;
+
+  const gallery = document.getElementById('imageGallery');
+  gallery.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--tx2);padding:24px;">Generating image(s) in parallel...</div>';
+
+  try {
+    const promises = [];
+    for (let i = 0; i < count; i++) {
+      promises.push(api('POST', '/v1/images/generations', {
+        prompt: prompt,
+        model: model,
+        size: ratio === '16:9' ? '1792x1024' : '1024x1024',
+        n: 1
+      }));
+    }
+
+    const results = await Promise.allSettled(promises);
+    gallery.innerHTML = '';
+    let totalImages = 0;
+
+    results.forEach((res, idx) => {
+      if (res.status === 'fulfilled' && res.value && res.value.data && res.value.data.length > 0) {
+        res.value.data.forEach(item => {
+          totalImages++;
+          const src = item.b64_json ? 'data:image/png;base64,' + item.b64_json : item.url;
+          const card = document.createElement('div');
+          card.className = 'gallery-card';
+          card.innerHTML = `<img src="${src}"><div class="gallery-meta"><span>Image #${totalImages}</span><a href="${src}" download="generated-${totalImages}.png" class="btn btn-sm btn-primary">Download</a></div>`;
+          gallery.appendChild(card);
+        });
+      }
+    });
+
+    if (totalImages > 0) {
+      showToast(`Successfully generated ${totalImages} / ${count} images!`, 'ok');
+    } else {
+      showToast('No image data returned from model. Check if the image model supports generation.', 'err');
+      gallery.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--red);padding:24px;">No image was generated. The model may not support image output or the request was blocked.</div>';
+    }
+  } catch(e) { showToast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = '✨ Generate Image'; }
+}
+
+// System, Keys, Models, Subscriptions JS logic...
+async function testCFWorkers() {
+  const box = document.getElementById('cfTestResult');
+  const raw = document.getElementById('cf_proxy_url').value.trim();
+  const urls = raw.split(',').map(u => u.trim()).filter(Boolean);
+  box.style.display = 'block';
+  if (!urls.length) { box.innerHTML = '<span style="color:var(--red)">No relay URLs entered.</span>'; return; }
+  box.innerHTML = urls.map((u, i) => `<div id="cft-${i}">⏳ Testing ${u} …</div>`).join('');
+  await Promise.all(urls.map(async (u, i) => {
+    const rowId = 'cft-' + i;
+    try {
+      const res = await api('POST', '/api/admin/cf-test', { url: u });
+      const el = document.getElementById(rowId);
+      if (res.ok) el.innerHTML = `<span style="color:var(--grn)">✅ ${u} — healthy (${res.status})</span>`;
+      else el.innerHTML = `<span style="color:var(--red)">❌ ${u} — HTTP ${res.status}</span>`;
+    } catch (e) {
+      const el = document.getElementById(rowId);
+      if (el) el.innerHTML = `<span style="color:var(--red)">❌ ${u} — ${e.message}</span>`;
+    }
+  }));
+}
+async function loadSettings() {
+  const s = await api('GET', '/api/admin/settings');
+  document.getElementById('port_api').value = s.port_api || 7860;
+  document.getElementById('max_retries').value = s.max_retries || 10;
+  document.getElementById('parallel_node_top_k').value = s.parallel_node_top_k || 8;
+  document.getElementById('max_n').value = s.max_n || 8;
+  document.getElementById('proxy_url').value = s.proxy_url || '';
+  document.getElementById('cf_proxy_url').value = s.cf_proxy_url || '';
+  document.getElementById('tor_proxy_url').value = s.tor_proxy_url || '';
+  document.getElementById('tor_copies').value = s.tor_copies || 3;
+  document.getElementById('tor_no_cooldown').checked = s.tor_no_cooldown !== false;
+  document.getElementById('token_prewarm_enabled').checked = !!s.token_prewarm_enabled;
+  document.getElementById('token_prewarm_per_relay').value = s.token_prewarm_per_relay ?? 2;
+  document.getElementById('parallel_pool_enabled').checked = !!s.parallel_pool_enabled;
+  document.getElementById('force_non_stream').checked = !!s.force_non_stream;
+  document.getElementById('anti429_enabled').checked = !!s.anti429_enabled;
+  document.getElementById('anti429_target').value = s.anti429_target || 'system';
+  document.getElementById('anti_tracking').checked = !!s.anti_tracking;
+  document.getElementById('drop_max_tokens').checked = !!s.drop_max_tokens;
+  document.getElementById('debug').checked = !!s.debug;
+}
+async function saveSettings() {
+  const body = {
+    port_api: parseInt(document.getElementById('port_api').value, 10),
+    max_retries: parseInt(document.getElementById('max_retries').value, 10),
+    parallel_node_top_k: parseInt(document.getElementById('parallel_node_top_k').value, 10),
+    max_n: parseInt(document.getElementById('max_n').value, 10),
+    proxy_url: document.getElementById('proxy_url').value.trim(),
+    cf_proxy_url: document.getElementById('cf_proxy_url').value.trim(),
+    tor_proxy_url: document.getElementById('tor_proxy_url').value.trim(),
+    tor_copies: parseInt(document.getElementById('tor_copies').value, 10) || 3,
+    tor_no_cooldown: document.getElementById('tor_no_cooldown').checked,
+    token_prewarm_enabled: document.getElementById('token_prewarm_enabled').checked,
+    token_prewarm_per_relay: parseInt(document.getElementById('token_prewarm_per_relay').value, 10) || 0,
+    no_cooldown_relays: document.getElementById('no_cooldown_relays') ? document.getElementById('no_cooldown_relays').value.trim() : '',
+    parallel_pool_enabled: document.getElementById('parallel_pool_enabled').checked,
+    force_non_stream: document.getElementById('force_non_stream').checked,
+    anti429_enabled: document.getElementById('anti429_enabled').checked,
+    anti429_target: document.getElementById('anti429_target').value,
+    anti_tracking: document.getElementById('anti_tracking').checked,
+    drop_max_tokens: document.getElementById('drop_max_tokens').checked,
+    debug: document.getElementById('debug').checked,
+  };
+  const newPw = document.getElementById('newPw').value.trim();
+  if (newPw) body.admin_password = newPw;
+
+  try {
+    await api('PUT', '/api/admin/settings', body);
+    showToast('Settings saved successfully', 'ok');
+    document.getElementById('newPw').value = '';
+  } catch(e) { showToast(e.message, 'err'); }
+}
+async function loadPrewarmStats() {
+  try {
+    const st = await api('GET', '/api/admin/settings');
+    const el = document.getElementById('no_cooldown_relays');
+    // Only populate on first load OR when the user hasn't touched the
+    // field. The 5s auto-refresh used to overwrite the textarea on every
+    // poll, wiping in-progress edits before Save was pressed.
+    if (el && !el.dataset.dirty && document.activeElement !== el) {
+      el.value = st.no_cooldown_relays || '';
+    }
+  } catch (e) {}
+  try {
+    const res = await api('GET', '/api/admin/prewarm');
+    const tb = document.getElementById('prewarmTbody');
+    if (!res.relays || !res.relays.length) {
+      tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted)">no prewarm pools yet — pools are created on first request per relay</td></tr>';
+    } else {
+      tb.innerHTML = res.relays.map(r => {
+        const hitRate = r.pulls > 0 ? Math.round(100 * r.hits / r.pulls) : 0;
+        return `<tr><td><code>${r.node_key}</code></td><td>${r.pulls}</td><td>${r.hits} (${hitRate}%)</td><td>${r.misses}</td><td style="color:${r.invalid_tokens > 0 ? 'var(--red)' : 'inherit'}">${r.invalid_tokens}</td><td>${r.mint_errors}</td><td>${r.warm_depth} / ${r.config_depth}</td></tr>`;
+      }).join('');
+    }
+  } catch (e) {
+    const tb = document.getElementById('prewarmTbody');
+    if (tb) tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--red)">${e.message}</td></tr>`;
+  }
+  try {
+    const h = await api('GET', '/api/admin/nodes');
+    const hb = document.getElementById('benchTbody');
+    const rows = (h.health && Object.entries(h.health)) || [];
+    if (!rows.length) {
+      hb.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted)">no relay health data yet</td></tr>';
+    } else {
+      hb.innerHTML = rows.map(([k, v]) => {
+        const benched = (v.consec_fails || 0) >= 3;
+        return `<tr><td><code>${k}</code></td><td style="color:${benched ? 'var(--red)' : 'inherit'}">${v.consec_fails || 0}</td><td style="max-width:300px;overflow:hidden;text-overflow:ellipsis">${(v.last_failure_msg || '').slice(0, 80)}</td><td>${benched ? '<span style="color:var(--red)">🪑 benched</span>' : '<span style="color:var(--grn)">✅ racing</span>'}</td></tr>`;
+      }).join('');
+    }
+  } catch (e) {
+    const hb = document.getElementById('benchTbody');
+    if (hb) hb.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--red)">${e.message}</td></tr>`;
+  }
+}
+function saveNoCooldown() {
+  const el = document.getElementById('no_cooldown_relays');
+  const box = document.getElementById('noCooldownStatus');
+  const val = el.value.trim();
+  (async () => {
+    try {
+      // Pull current settings so we don't clobber other fields, then
+      // overwrite only no_cooldown_relays. PUT replaces the whole config.
+      const cur = await api('GET', '/api/admin/settings');
+      const body = {};
+      const copyKeys = ['port_api','max_retries','max_n','parallel_node_top_k','parallel_pool_enabled','force_non_stream','proxy_url','cf_proxy_url','tor_proxy_url','tor_copies','tor_no_cooldown','token_prewarm_enabled','token_prewarm_per_relay','anti429_enabled','anti429_target','anti_tracking','drop_max_tokens','debug','parallel_pool_size','parallel_pool_max_size','parallel_worker_base_port','parallel_worker_port_span','business_session_concurrency_limit','candidate_queue_length','candidate_queue_rounds','node_retry_count','request_pool_deadline_seconds','stream_winner_stall_timeout_seconds'];
+      copyKeys.forEach(k => { if (cur[k] !== undefined) body[k] = cur[k]; });
+      body.no_cooldown_relays = val;
+      await api('PUT', '/api/admin/settings', body);
+      delete el.dataset.dirty;
+      box.style.display = 'block';
+      box.innerHTML = '<span style="color:var(--grn)">✅ saved</span>';
+      setTimeout(() => { box.style.display = 'none'; }, 2500);
+    } catch (e) {
+      box.style.display = 'block';
+      box.innerHTML = '<span style="color:var(--red)">❌ ' + e.message + '</span>';
+    }
+  })();
+}
+async function loadKeys() {
+  const k = await api('GET', '/api/admin/keys');
+  const container = document.getElementById('keysList');
+  container.innerHTML = k.keys.map(x => `<div class="sub-item"><div><b>${x.name}</b>: <code>${x.key}</code></div></div>`).join('');
+}
+async function addKey() {
+  await api('POST', '/api/admin/keys', { name: document.getElementById('key_name').value, key: document.getElementById('key_value').value });
+  loadKeys();
+  showToast('Key added', 'ok');
+}
+async function loadModels() {
+  const m = await api('GET', '/api/admin/models');
+  document.getElementById('modelsTbody').innerHTML = m.models.map(x => `<tr><td><code>${x}</code></td></tr>`).join('');
+}
+async function addModel() {
+  const m = await api('GET', '/api/admin/models');
+  m.models.push(document.getElementById('new_model_id').value);
+  await api('PUT', '/api/admin/models', m);
+  loadModels();
+}
+async function loadSubscriptions() {
+  const s = await api('GET', '/api/admin/subscriptions');
+  document.getElementById('subList').innerHTML = (s.subscriptions || []).map(x => `<div class="sub-item"><div>${x.url}</div></div>`).join('');
+}
+async function addSubscriptionsBatch() {
+  await api('POST', '/api/admin/subscriptions/batch', { text: document.getElementById('sub_urls').value });
+  loadSubscriptions();
+}
+async function importNodeText() {
+  await api('POST', '/api/admin/nodes/import-text', { text: document.getElementById('nodePasteText').value });
+  showToast('Nodes imported', 'ok');
+}
+
+(async () => {
+  if (token) showApp();
+  else showLogin();
+})();
+</script>
+</body>
+</html>

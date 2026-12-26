@@ -1,0 +1,28 @@
+# BYOK gateway — self-contained build, NO repo clone at runtime.
+# Railway: create service from repo Sexlovr/chinese-gemini, branch byok.
+# (railway.json pins this Dockerfile; root Dockerfile is the HF-Space launcher
+#  and must never be used for Railway — it ignores the branch and clones
+#  go-advanced at runtime, which is how the first deploy shipped vproxy.)
+# Env: PORT, TOR_ENABLED=1 (+ TOR_SOCKS/TOR_CONTROL/TOR_DATA), API_KEYS / VERTEX_KEYS or pure BYOK.
+
+# Build stage — cmd/byok is a STANDALONE module (own go.mod, stdlib only),
+# so we build from INSIDE it: a nested go.mod excludes the dir from any
+# parent module, and `go build ./cmd/byok` from the root would fail with
+# "main module does not contain package". /mod is the module root.
+FROM golang:1.26 AS build
+COPY cmd/byok/ /mod/
+WORKDIR /mod
+RUN [ -f go.mod ] || go mod init byok
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/byok .
+
+# Runtime stage — tor + certs only.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      tor ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/byok /app/byok
+COPY cmd/byok/start-tor.sh /app/start-tor.sh
+RUN chmod +x /app/byok /app/start-tor.sh
+ENV PORT=8070
+EXPOSE 8070
+CMD ["sh", "/app/start-tor.sh", "/app/byok"]

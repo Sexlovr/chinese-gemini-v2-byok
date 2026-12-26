@@ -1,0 +1,16 @@
+# .dockerignore — keep the byok build context tiny.
+.git
+.git-commit-msg.txt
+app
+static
+src
+config
+cmd/vproxy
+cmd/directtest
+cmd/experiment
+cmd/experiment2
+cmd/debug_probe
+internal
+bg.jpg
+DECODE-NOTES.md
+node_modules
