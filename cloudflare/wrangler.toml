@@ -1,0 +1,36 @@
+# Cloudflare Worker deployment for the BYOK Gemini gateway.
+#
+# Deploy:            npx wrangler deploy
+# Local dev:         npx wrangler dev
+# Tail live logs:    npx wrangler tail
+#
+# Configuration lives in [vars] (or the Workers dashboard → Settings →
+# Variables). Secrets are better set via `wrangler secret put NAME` so they
+# never sit in the repo — but this gateway is BYOK-first: by default NO
+# server-side keys are configured and every client passes its own key.
+
+name = "byok-gemini-gateway"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Upstream relay target. Default (commented) is the Vertex publishers route;
+# override only for self-hosted relays or tests.
+# VERTEX_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+# AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+
+# Optional client gate: comma-separated keys clients must present
+# (Bearer / ?key= / x-api-key / x-goog-api-key). BYOK keys (AQ./AIza/ai:/vr:
+# tagged or "ai=k1;vr=k2" sections) always bypass this gate.
+# API_KEYS = "my-client-key"
+
+# Optional server-side static key pool (then clients may come keyless).
+# Same syntax as the Go service: "vr=k1,k2;ai=k3" or a plain comma list.
+# VERTEX_KEYS = ""
+
+# CORS: unset/"*" allows any origin; a specific origin is echoed on match.
+# CORS_ORIGIN = "*"
+
+# Observability (recommended on):
+[observability]
+enabled = true
