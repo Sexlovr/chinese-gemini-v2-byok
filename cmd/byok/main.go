@@ -993,7 +993,9 @@ func buildGemBody(req *oaiReq) (map[string]any, error) {
 			if rf.JsonSchema != nil && len(rf.JsonSchema.Schema) > 0 {
 				var sm map[string]any
 				if json.Unmarshal(rf.JsonSchema.Schema, &sm) == nil {
-					gen["responseSchema"] = sm
+					// responseSchema is the same v1 Schema object — sanitize
+					// full JSON Schemas ($schema/$defs/…) down to the subset.
+					gen["responseSchema"] = sanitizeToolSchema(sm)
 				}
 			}
 		}
@@ -1019,7 +1021,10 @@ func buildGemBody(req *oaiReq) (map[string]any, error) {
 			if len(t.Function.Parameters) > 0 {
 				var pm map[string]any
 				if json.Unmarshal(t.Function.Parameters, &pm) == nil && len(pm) > 0 {
-					d["parameters"] = pm
+					// Sanitize the JSON Schema down to the Vertex v1 Schema
+					// subset — the publishers route 400s on ANY extra field
+					// ($schema, propertyNames, …) that coding agents emit.
+					d["parameters"] = sanitizeToolSchema(pm)
 				}
 			}
 			decls = append(decls, d)

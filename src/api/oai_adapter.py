@@ -783,6 +783,39 @@ def _ensure_object_schema(schema: Any) -> dict[str, Any]:
     return ensured
 
 
+def _resolve_schema_pointer(root: dict[str, Any], pointer: str) -> Any:
+    """按 JSON Pointer（"#/$defs/foo"）在根 schema 内解析目标。"""
+    target: Any = root
+    for seg in pointer.lstrip("#/").split("/"):
+        seg = seg.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and seg in target:
+            target = target[seg]
+        elif isinstance(target, list) and seg.isdigit() and int(seg) < len(target):
+            target = target[int(seg)]
+        else:
+            return None
+    return target
+
+
+def _inline_refs(node: Any, root: dict[str, Any], seen: frozenset[str] = frozenset()) -> Any:
+    """把本地 $ref（"#/$defs/x"）就地展开成目标 schema，避免 $defs 被剥掉后
+    引用悬空。非本地/不可解析/循环引用降级为去掉 $ref 的兄弟键。"""
+    if isinstance(node, list):
+        return [_inline_refs(item, root, seen) for item in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        if ref not in seen:
+            target = _resolve_schema_pointer(root, ref)
+            if isinstance(target, dict):
+                merged = dict(_inline_refs(target, root, seen | {ref}))
+                merged.update({k: _inline_refs(v, root, seen) for k, v in node.items() if k != "$ref"})
+                return merged
+        return {k: _inline_refs(v, root, seen) for k, v in node.items() if k != "$ref"}
+    return {k: _inline_refs(v, root, seen) for k, v in node.items()}
+
+
 def _sanitize_schema_for_gemini(schema: Any) -> Any:
     """清理 OpenAI/JSON Schema 中 Gemini 工具声明不稳定支持的字段。"""
     if isinstance(schema, list):
@@ -792,10 +825,18 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
 
     unsupported_keys = {
         "$schema", "$id", "$defs", "definitions", "additionalProperties",
-        "patternProperties", "unevaluatedProperties", "dependentSchemas",
-        "if", "then", "else", "not",
-        "examples", "default", "nullable",
+        "patternProperties", "unevaluatedProperties", "unevaluatedItems",
+        "dependentSchemas", "dependentRequired",
+        "if", "then", "else", "not", "contains", "minContains", "maxContains",
+        "examples", "default", "nullable", "deprecated",
+        # JSON Schema 2020-12 键，原清单遗漏 —— 上游 400 "Unknown name"：
+        # coding agent（ZCode 等）会发 propertyNames / 独占边界 /
+        # multipleOf 等。$ref 由 _inline_refs 先行展开，prefixItems 在
+        # 下方显式降级为 items（不能进这个集合，否则降级分支到不了）。
+        "propertyNames", "exclusiveMinimum", "exclusiveMaximum",
+        "multipleOf", "$comment", "$anchor",
     }
+    schema = _inline_refs(schema, schema)
     sanitized: dict[str, Any] = {}
     for key, value in schema.items():
         if key in unsupported_keys:
@@ -811,6 +852,11 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
         if key == "type" and isinstance(value, list):
             non_null_types = [item for item in value if item != "null"]
             sanitized[key] = non_null_types[0] if non_null_types else "string"
+            continue
+        if key == "prefixItems":
+            # 元组形式降级：取第一个元素作 items（Vertex 无对应物），其余丢弃。
+            if isinstance(value, list) and value and "items" not in sanitized:
+                sanitized["items"] = _sanitize_schema_for_gemini(value[0])
             continue
         sanitized[key] = _sanitize_schema_for_gemini(value)
     if sanitized.get("type") == "object" and "properties" not in sanitized:
