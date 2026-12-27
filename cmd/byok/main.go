@@ -1,22 +1,30 @@
 // Command byok — bring-your-own-key Gemini gateway (standalone, stdlib only).
 //
 // Upstream: Vertex publishers route with an Express Mode AQ key (x-goog-api-key):
-//   POST https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent
-//   POST https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:streamGenerateContent?alt=sse
+//
+//	POST https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent
+//	POST https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:streamGenerateContent?alt=sse
 //
 // Client-facing endpoints:
-//   GET  /health
-//   GET  /v1/models                              (also /models)
-//   POST /v1/chat/completions                    OpenAI wire, stream + non-stream
-//   POST /gemini/{model}:generateContent         Gemini passthrough
-//   POST /gemini/{model}:streamGenerateContent   Gemini passthrough (SSE)
-//   POST /v1beta/models/{model}:{action}         same as /gemini/...
-//   POST /v1beta/publishers/google/models/{model}:{action}
-//   POST /v1/publishers/google/models/{model}:{action}
 //
-// Model suffixes (go-advanced convention): -high -medium -low -minimal -off -search
-//   mapped to thinkingLevel (Gemini 3.x) or thinkingBudget (Gemini 2.5);
-//   -search injects the googleSearch tool.
+//	GET  /health
+//	GET  /v1/models                              (also /models)
+//	POST /v1/chat/completions                    OpenAI wire, stream + non-stream
+//	POST /v1/messages                            Anthropic Messages wire (compat.go)
+//	POST /v1/messages/count_tokens               Anthropic count_tokens (approx)
+//	POST /v1/responses                           OpenAI Responses wire (compat.go)
+//	POST /gemini/{model}:generateContent         Gemini passthrough
+//	POST /gemini/{model}:streamGenerateContent   Gemini passthrough (SSE)
+//	POST /v1beta/models/{model}:{action}         same as /gemini/...
+//	POST /v1beta/publishers/google/models/{model}:{action}
+//	POST /v1/publishers/google/models/{model}:{action}
+//
+// Model suffixes (go-advanced convention): -xhigh -high -medium -low
+//
+//	-minimal -off -search — mapped to thinkingLevel (Gemini 3.x/4.x,
+//	per-model clamping) or thinkingBudget (Gemini 2.5); -search injects
+//	the googleSearch tool.
+//
 // Safety settings are forced OFF on every upstream call.
 // Retries: up to 10 attempts on 429/5xx/quota-403/408 with jittered backoff.
 // Auth: API_KEYS env (comma-separated client keys) via ?key=, Bearer, x-api-key,
@@ -25,9 +33,9 @@
 package main
 
 import (
-	"crypto/subtle"
 	"bufio"
 	"bytes"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -43,7 +51,15 @@ import (
 	"time"
 )
 
-const upstreamBase = "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+// upstreamBase can be overridden via VERTEX_BASE_URL (self-hosted relays /
+// integration tests against a local mock); default is Google's publishers
+// route. Always ends with a trailing "/".
+var upstreamBase = func() string {
+	if b := strings.TrimSpace(os.Getenv("VERTEX_BASE_URL")); b != "" {
+		return strings.TrimRight(b, "/") + "/"
+	}
+	return "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+}()
 
 // upClient bounds connect/TLS/header-wait so a black-holed upstream can't
 // wedge a handler goroutine. Body streaming AFTER headers is unbounded —
@@ -65,11 +81,21 @@ var upClient = &http.Client{
 // REMOVED (upstream 404): gemini-2.5, gemini-3, gemini-3-pro-preview,
 // gemini-4, gemini-enterprise-agent. 3.1-flash-tts-preview = 400 org-policy
 // (allowedModels) on this project — kept out; re-probe per project.
+//
+// Gemini 4 element family (Dec 2026, docs.cloud.google.com/gemini-
+// enterprise-agent-platform/models/guides/ + aistudio what's-new-gemini-
+// helium): gemini-4-neon (frontier agent/coding, succeeds 3.1-pro),
+// gemini-4-hydrogen (high-volume, succeeds 3.8-flash), gemini-4-carbon
+// (deep reasoning), gemini-4-argon (earlier G4 tier, caps at HIGH), and
+// gemini-helium (newest volume tier, Dec 18 2026 — NOTE: wire id has NO
+// "gemini-4-" prefix, and it's the only model with a near-off MINIMAL).
 var modelList = []string{
 	"gemini-2.5-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-lite", "gemini-2.5-pro",
 	"gemini-3-flash-preview", "gemini-3-pro-image",
 	"gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image", "gemini-3.1-pro-preview",
 	"gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash",
+	"gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon",
+	"gemini-helium",
 }
 
 var clientKeys []string
@@ -102,6 +128,9 @@ func parseModel(full string) (base, level string, search bool) {
 	// the user's convention: modelid-high-search-fakestream-10sec-ll).
 	m = stripFakestream(m)
 	switch {
+	case strings.HasSuffix(m, "-xhigh"):
+		level = "XHIGH"
+		m = strings.TrimSuffix(m, "-xhigh")
 	case strings.HasSuffix(m, "-medium"):
 		level = "MEDIUM"
 		m = strings.TrimSuffix(m, "-medium")
@@ -122,13 +151,25 @@ func parseModel(full string) (base, level string, search bool) {
 }
 
 // thinkOrder ranks thinking levels for clamping (lower = less thinking).
-var thinkOrder = map[string]int{"MINIMAL": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
+// XHIGH is the Gemini 4 deep-reasoning tier (neon/hydrogen/helium only).
+var thinkOrder = map[string]int{"MINIMAL": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "XHIGH": 4}
 
 // thinkingSupport returns the thinking levels a model family actually accepts
 // (per-model table from live probing + docs). Unknown 3.x shapes default to
 // the 3.7-style set. 2.5 uses budgets — handled separately.
+//
+// Gemini 4 element family (Dec 2026 docs): neon/hydrogen take LOW..XHIGH
+// (default HIGH; MINIMAL and thinking_budget both 400); carbon and argon
+// cap at HIGH (carbon defaults MEDIUM); helium is the only five-level
+// model — MINIMAL (near-off) through XHIGH.
 func thinkingSupport(base string) []string {
 	switch {
+	case base == "gemini-4-neon" || base == "gemini-4-hydrogen":
+		return []string{"LOW", "MEDIUM", "HIGH", "XHIGH"}
+	case base == "gemini-helium":
+		return []string{"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"}
+	case base == "gemini-4-carbon" || base == "gemini-4-argon":
+		return []string{"LOW", "MEDIUM", "HIGH"}
 	case base == "gemini-3.7-flash" || strings.HasPrefix(base, "gemini-3.8"):
 		return []string{"LOW", "MEDIUM", "HIGH"}
 	case base == "gemini-3.1-pro-preview":
@@ -418,7 +459,7 @@ type gemCand struct {
 	FinishReason string `json:"finishReason"`
 }
 type gemResp struct {
-	Candidates []gemCand `json:"candidates"`
+	Candidates    []gemCand `json:"candidates"`
 	UsageMetadata struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
 		CandidatesTokenCount int `json:"candidatesTokenCount"`
@@ -739,6 +780,8 @@ func effortLevel(effort string) string {
 		return "MEDIUM"
 	case "high":
 		return "HIGH"
+	case "xhigh":
+		return "XHIGH" // Gemini 4 deep tier (neon/hydrogen/helium)
 	case "none", "off":
 		return "OFF"
 	default:
@@ -1105,13 +1148,13 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		finish = "tool_calls"
 	}
 	out := map[string]any{
-		"id": fmt.Sprintf("chatcmpl-byok-%d", time.Now().UnixNano()),
+		"id":     fmt.Sprintf("chatcmpl-byok-%d", time.Now().UnixNano()),
 		"object": "chat.completion", "created": time.Now().Unix(), "model": req.Model,
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": finish}},
 		"usage": map[string]int{
-			"prompt_tokens": gr.UsageMetadata.PromptTokenCount,
+			"prompt_tokens":     gr.UsageMetadata.PromptTokenCount,
 			"completion_tokens": gr.UsageMetadata.CandidatesTokenCount,
-			"total_tokens": gr.UsageMetadata.TotalTokenCount,
+			"total_tokens":      gr.UsageMetadata.TotalTokenCount,
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1438,7 +1481,7 @@ func modelsHandler(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 	for _, m := range modelList {
 		out = append(out, entry{ID: m, Object: "model", Created: now, OwnedBy: "google"})
-		for _, sfx := range []string{"-high", "-medium", "-low", "-minimal", "-off", "-search"} {
+		for _, sfx := range []string{"-xhigh", "-high", "-medium", "-low", "-minimal", "-off", "-search"} {
 			out = append(out, entry{ID: m + sfx, Object: "model", Created: now, OwnedBy: "google"})
 		}
 	}
@@ -1503,18 +1546,18 @@ func authWrap(next http.HandlerFunc) http.HandlerFunc {
 					break
 				}
 			}
-		if !okk {
-			openaiError(w, 401, "unauthorized: invalid client key")
-			return
+			if !okk {
+				openaiError(w, 401, "unauthorized: invalid client key")
+				return
+			}
 		}
-	}
-	// BYOK ALWAYS-OPEN (user spec 2026-09-05): requests that reach here —
-	// keyless or carrying an unknown key — pass through. Upstream answers with
-	// its own 401/403 for keyless/unknown keys, and any request matching a pool
-	// key was already routed to that pool above; AQ./AIza keys were forwarded
-	// raw. Nothing server-side is exposed by passthrough: the upstream call
-	// itself only ever uses the BYOK key the client supplied.
-	next(w, r)
+		// BYOK ALWAYS-OPEN (user spec 2026-09-05): requests that reach here —
+		// keyless or carrying an unknown key — pass through. Upstream answers with
+		// its own 401/403 for keyless/unknown keys, and any request matching a pool
+		// key was already routed to that pool above; AQ./AIza keys were forwarded
+		// raw. Nothing server-side is exposed by passthrough: the upstream call
+		// itself only ever uses the BYOK key the client supplied.
+		next(w, r)
 	}
 }
 
@@ -1632,6 +1675,9 @@ func main() {
 	mux.HandleFunc("/v1/models", authWrap(modelsHandler))
 	mux.HandleFunc("/models", authWrap(modelsHandler))
 	mux.HandleFunc("/v1/chat/completions", authWrap(chatHandler))
+	mux.HandleFunc("/v1/messages", authWrap(anthropicMessages))
+	mux.HandleFunc("/v1/messages/count_tokens", authWrap(anthropicCountTokens))
+	mux.HandleFunc("/v1/responses", authWrap(openaiResponses))
 	mux.HandleFunc("/gemini/", authWrap(geminiHandler))
 	mux.HandleFunc("/v1beta/", authWrap(geminiHandler))
 	mux.HandleFunc("/v1/", authWrap(geminiHandler))

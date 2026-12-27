@@ -19,14 +19,17 @@ import "strings"
 // thinkingLevel values. Recovered verbatim from the binary's transform.init:
 //
 //	"none"→"NONE" "minimal"→"MINIMAL" "low"→"LOW"
-//	"medium"→"MEDIUM" "high"→"HIGH" "xhigh"→"HIGH"
+//	"medium"→"MEDIUM" "high"→"HIGH"
+//
+// "xhigh" now maps to the REAL "XHIGH" level (Dec 2026 Gemini 4 element
+// family: neon/hydrogen/helium) instead of aliasing HIGH.
 var EffortLevels = map[string]string{
 	"none":    "NONE",
 	"minimal": "MINIMAL",
 	"low":     "LOW",
 	"medium":  "MEDIUM",
 	"high":    "HIGH",
-	"xhigh":   "HIGH",
+	"xhigh":   "XHIGH",
 }
 
 // applyThinkingParams merges the binary's thinking-parameter handling into a
@@ -95,14 +98,27 @@ var ThinkingBudgets = map[string]int{
 
 // ModelThinkingLevels lists the thinking levels each model actually
 // supports, per the official Gemini docs (ai.google.dev/gemini-api/docs/
-// thinking, updated Aug 13 2026). Levels NOT listed are rejected upstream
+// thinking, updated Aug 13 2026) and the Gemini 4 element-family guides
+// (docs.cloud.google.com, Dec 2026). Levels NOT listed are rejected upstream
 // with 400. Models absent from this table fall back to their family
 // default (all four levels for gemini-3.x, budget for 2.5).
+//
+// Gemini 4 element family (Dec 2026):
+//   - gemini-4-neon / gemini-4-hydrogen: LOW..XHIGH, default HIGH;
+//     thinkingBudget and MINIMAL both return 400.
+//   - gemini-4-carbon / gemini-4-argon: LOW..HIGH only (carbon defaults
+//     MEDIUM); XHIGH and MINIMAL return 400.
+//   - gemini-helium (newest volume tier — NOTE: no "gemini-4-" prefix on
+//     the wire id): the ONLY model with five levels — MINIMAL (near-off)
+//     through XHIGH; default HIGH.
+//   - gemini-3.8-flash: flash lineage, MINIMAL..HIGH (XHIGH introduced
+//     with the Gemini 4 family).
 var ModelThinkingLevels = map[string][]string{
 	"gemini-3.7-flash":            {"LOW", "MEDIUM", "HIGH"},
 	"gemini-3.6-flash":            {"MINIMAL", "LOW", "MEDIUM", "HIGH"},
 	"gemini-3.5-flash":            {"MINIMAL", "LOW", "MEDIUM", "HIGH"},
 	"gemini-3.5-flash-lite":       {"MINIMAL", "LOW", "MEDIUM", "HIGH"},
+	"gemini-3.8-flash":            {"MINIMAL", "LOW", "MEDIUM", "HIGH"},
 	"gemini-3.1-pro-preview":      {"LOW", "MEDIUM", "HIGH"},
 	"gemini-3.1-flash-lite-image": {"MINIMAL", "HIGH"},
 	"gemini-3.1-flash-image":      {"MINIMAL", "HIGH"},
@@ -110,11 +126,17 @@ var ModelThinkingLevels = map[string][]string{
 	"gemini-3-pro-preview":        {"LOW", "HIGH"},
 	"gemini-3-pro-image":          {"LOW", "HIGH"},
 	"gemini-3.1-flash-lite":       {"MINIMAL", "LOW", "MEDIUM", "HIGH"},
+	"gemini-4-neon":               {"LOW", "MEDIUM", "HIGH", "XHIGH"},
+	"gemini-4-hydrogen":           {"LOW", "MEDIUM", "HIGH", "XHIGH"},
+	"gemini-4-carbon":             {"LOW", "MEDIUM", "HIGH"},
+	"gemini-4-argon":              {"LOW", "MEDIUM", "HIGH"},
+	"gemini-helium":               {"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"},
 }
 
 // levelOrder defines downgrade precedence when the requested level isn't
-// supported by the model — step down toward less thinking.
-var levelOrder = []string{"HIGH", "MEDIUM", "LOW", "MINIMAL"}
+// supported by the model — step down toward less thinking. XHIGH sits at
+// the top (Gemini 4 deep-reasoning tier).
+var levelOrder = []string{"XHIGH", "HIGH", "MEDIUM", "LOW", "MINIMAL"}
 
 // clampLevelToModel returns the closest supported level for the model.
 // If the exact level is supported, it passes through unchanged. NONE/OFF
@@ -187,11 +209,22 @@ func adaptThinkingConfigToModel(model string, genCfg map[string]any) {
 		return
 	}
 	level, _ := tc["thinkingLevel"].(string)
-	if level == "" {
-		return
-	}
 
 	if isGemini3Family(model) {
+		// Gemini 4 element family (gemini-4-*, gemini-helium): the upstream
+		// REJECTS thinkingBudget with HTTP 400 — only thinkingLevel is
+		// honored. Strip any budget and approximate its intent as a level.
+		// The budget OVERRIDES the generic MEDIUM placeholder the thinking-
+		// object mapping writes (the client's actual intent is the size).
+		if isGemini4Family(model) {
+			if budget, has := tc["thinkingBudget"]; has {
+				delete(tc, "thinkingBudget")
+				level = levelFromBudget(budget)
+			}
+		}
+		if level == "" {
+			return
+		}
 		// NONE is not a valid level on any model — the docs map "off"
 		// behavior to MINIMAL or LOW depending on the model.
 		if level == "NONE" || level == "OFF" {
@@ -199,8 +232,9 @@ func adaptThinkingConfigToModel(model string, genCfg map[string]any) {
 			tc["includeThoughts"] = false
 		}
 		// Clamp to the levels this specific model supports (e.g.
-		// gemini-3.7-flash rejects MINIMAL; gemini-3-pro-preview
-		// rejects MEDIUM and MINIMAL).
+		// gemini-3.7-flash rejects MINIMAL; gemini-3-pro-preview rejects
+		// MEDIUM and MINIMAL; gemini-4-carbon/argon cap at HIGH;
+		// gemini-4-neon/hydrogen reject MINIMAL).
 		tc["thinkingLevel"] = clampLevelToModel(model, level)
 		return
 	}
@@ -216,9 +250,33 @@ func adaptThinkingConfigToModel(model string, genCfg map[string]any) {
 	}
 }
 
+// isGemini4Family reports whether the model belongs to the Gemini 4 element
+// family (neon / hydrogen / carbon / argon / helium). Helium is the odd one:
+// its wire id has NO "gemini-4-" prefix — just "gemini-helium".
+func isGemini4Family(model string) bool {
+	m := strings.ToLower(model)
+	return strings.HasPrefix(m, "gemini-4") || m == "gemini-helium"
+}
+
+// levelFromBudget approximates a requested budget_tokens as a thinking
+// level for models that reject thinkingBudget (Gemini 4 element family).
+// Boundaries mirror ThinkingBudgets' level→budget mapping.
+func levelFromBudget(budget any) string {
+	b := toInt(budget)
+	switch {
+	case b <= 2048:
+		return "LOW"
+	case b <= 8192:
+		return "MEDIUM"
+	default:
+		return "HIGH"
+	}
+}
+
 func isGemini3Family(model string) bool {
 	m := strings.ToLower(model)
-	return strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4")
+	// "gemini-3*" and "gemini-4*" prefixes, plus helium's prefix-less id.
+	return strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4") || m == "gemini-helium"
 }
 
 // EnsureDefaultIncludeThoughts turns on thought summaries by default.

@@ -8,8 +8,11 @@ func TestReasoningEffortMapsToThinkingLevel(t *testing.T) {
 		"medium":  "MEDIUM",
 		"low":     "LOW",
 		"minimal": "MINIMAL",
-		"xhigh":   "HIGH",
-		"HIGH":    "HIGH", // case-insensitive
+		// xhigh is the real G4 deep tier; on 3.5-flash (no XHIGH support)
+		// it clamps down to HIGH — see TestGemini4ElementFamilyThinking
+		// for the unclamped neon/helium path.
+		"xhigh": "HIGH",
+		"HIGH":  "HIGH", // case-insensitive
 	}
 	for effort, want := range cases {
 		_, payload, _, err := ConvertChatRequest(map[string]any{
@@ -225,8 +228,21 @@ func TestPerModelThinkingLevelClamping(t *testing.T) {
 		{"gemini-3.5-flash", "MINIMAL", "MINIMAL"},
 		{"gemini-3.5-flash", "MEDIUM", "MEDIUM"},
 		// NONE on g3 → clamped to MINIMAL (or nearest supported)
-		{"gemini-3.7-flash", "NONE", "LOW"},   // 3.7 has no MINIMAL → LOW
+		{"gemini-3.7-flash", "NONE", "LOW"}, // 3.7 has no MINIMAL → LOW
 		{"gemini-3.5-flash", "NONE", "MINIMAL"},
+		// Gemini 4 element family (Dec 2026):
+		// neon/hydrogen: LOW..XHIGH — MINIMAL rejected, XHIGH native
+		{"gemini-4-neon", "MINIMAL", "LOW"},
+		{"gemini-4-neon", "XHIGH", "XHIGH"},
+		{"gemini-4-hydrogen", "XHIGH", "XHIGH"},
+		{"gemini-4-hydrogen", "MINIMAL", "LOW"},
+		// carbon/argon: cap at HIGH
+		{"gemini-4-carbon", "XHIGH", "HIGH"},
+		{"gemini-4-argon", "MINIMAL", "LOW"},
+		// helium: the only five-level model (MINIMAL near-off through XHIGH)
+		{"gemini-helium", "MINIMAL", "MINIMAL"},
+		{"gemini-helium", "XHIGH", "XHIGH"},
+		{"gemini-helium", "NONE", "MINIMAL"},
 	}
 	for _, c := range cases {
 		got := clampLevelToModel(c.model, c.request)
@@ -271,6 +287,75 @@ func TestAdaptPerModelLevel(t *testing.T) {
 	if tc3["thinkingLevel"] != "LOW" {
 		t.Fatalf("3-pro-preview medium should clamp to LOW: %+v", tc3)
 	}
+}
+
+// TestGemini4ElementFamilyThinking covers the Dec 2026 Gemini 4 element
+// family wire rules: thinkingBudget is rejected upstream with 400 on all of
+// them (strip it, approximating intent as a level), XHIGH is native on
+// neon/hydrogen/helium, carbon/argon cap at HIGH, and helium is the only
+// model keeping a near-off MINIMAL.
+func TestGemini4ElementFamilyThinking(t *testing.T) {
+	t.Run("xhigh native on neon", func(t *testing.T) {
+		_, payload, _, _ := ConvertChatRequest(map[string]any{
+			"model": "gemini-4-neon", "reasoning_effort": "xhigh",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		tc := payload["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		if tc["thinkingLevel"] != "XHIGH" {
+			t.Fatalf("neon xhigh: %+v", tc)
+		}
+	})
+
+	t.Run("xhigh clamps on carbon", func(t *testing.T) {
+		_, payload, _, _ := ConvertChatRequest(map[string]any{
+			"model": "gemini-4-carbon", "reasoning_effort": "xhigh",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		tc := payload["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		if tc["thinkingLevel"] != "HIGH" {
+			t.Fatalf("carbon xhigh should clamp to HIGH: %+v", tc)
+		}
+	})
+
+	t.Run("helium keeps minimal", func(t *testing.T) {
+		_, payload, _, _ := ConvertChatRequest(map[string]any{
+			"model": "gemini-helium", "reasoning_effort": "minimal",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		tc := payload["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		if tc["thinkingLevel"] != "MINIMAL" {
+			t.Fatalf("helium minimal: %+v", tc)
+		}
+	})
+
+	t.Run("budget stripped and derived as level", func(t *testing.T) {
+		_, payload, _, _ := ConvertChatRequest(map[string]any{
+			"model":    "gemini-4-neon",
+			"thinking": map[string]any{"type": "enabled", "budget_tokens": 32768},
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		tc := payload["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		if _, has := tc["thinkingBudget"]; has {
+			t.Fatalf("G4 must never send thinkingBudget: %+v", tc)
+		}
+		if tc["thinkingLevel"] != "HIGH" {
+			t.Fatalf("budget 32768 should derive HIGH: %+v", tc)
+		}
+	})
+
+	t.Run("neon suffix off maps to lowest supported", func(t *testing.T) {
+		_, payload, _, _ := ConvertChatRequest(map[string]any{
+			"model":    "gemini-4-neon-off",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		tc := payload["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		if tc["thinkingLevel"] != "LOW" {
+			t.Fatalf("neon -off → LOW (no MINIMAL support): %+v", tc)
+		}
+		if inc, _ := tc["includeThoughts"].(bool); inc {
+			t.Fatalf("-off should hide thoughts: %+v", tc)
+		}
+	})
 }
 
 func TestDefaultIncludeThoughtsOn(t *testing.T) {
