@@ -109,12 +109,9 @@ func (p *keyPool) markSuccess(key string) {
 	}
 }
 
-// keyPreview masks a key for display: first 10 chars + ellipsis.
+// keyPreview masks a key for display: provider + last 4 chars ("vr:ABCD").
 func keyPreview(k string) string {
-	if len(k) > 10 {
-		return k[:10] + "..."
-	}
-	return k
+	return keyLabel(k)
 }
 
 // stats returns a snapshot for /health and debugging.

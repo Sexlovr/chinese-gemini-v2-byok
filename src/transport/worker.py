@@ -141,7 +141,7 @@ class WorkerManager:
 
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=300) as resp:
                 data = resp.read()
         except Exception as e:
             raise RuntimeError(f"下载失败: {e}。请检查容器出网。")

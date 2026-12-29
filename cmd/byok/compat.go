@@ -354,12 +354,17 @@ func anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		anthropicStream(w, r, base, body, req.Model, r.Header.Get("X-Upstream-Key"), dpFrom(r))
 		return
 	}
+	tr := traceStart("messages", base, false)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "generateContent", body, false, r.Header.Get("X-Upstream-Key"), dpFrom(r))
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		anthropicError(w, 502, "api_error", err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		anthropicError(w, res.status, "api_error", string(res.body))
 		return
 	}
@@ -397,6 +402,7 @@ func anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		blocks = append(blocks, map[string]any{"type": "text", "text": ""})
 	}
 	w.Header().Set("Content-Type", "application/json")
+	tr.Chunk()
 	json.NewEncoder(w).Encode(map[string]any{
 		"id":            fmt.Sprintf("msg_byok_%d", time.Now().UnixNano()),
 		"type":          "message",
@@ -413,12 +419,17 @@ func anthropicMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func anthropicStream(w http.ResponseWriter, r *http.Request, base string, body map[string]any, modelSent string, keyOverride string, dynPool *DynamicPool) {
+	tr := traceStart("messages", base, true)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "streamGenerateContent", body, true, keyOverride, dynPool)
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		anthropicError(w, 502, "api_error", err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		anthropicError(w, res.status, "api_error", string(res.body))
 		return
 	}
@@ -428,6 +439,7 @@ func anthropicStream(w http.ResponseWriter, r *http.Request, base string, body m
 
 	msgID := fmt.Sprintf("msg_byok_%d", time.Now().UnixNano())
 	emit := func(event string, data map[string]any) {
+		tr.Chunk() // one relayed SSE event
 		b, _ := json.Marshal(data)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		if flusher != nil {
@@ -733,18 +745,24 @@ func openaiResponses(w http.ResponseWriter, r *http.Request) {
 		responsesStream(w, r, base, body, req.Model, r.Header.Get("X-Upstream-Key"), dpFrom(r))
 		return
 	}
+	tr := traceStart("responses", base, false)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "generateContent", body, false, r.Header.Get("X-Upstream-Key"), dpFrom(r))
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		openaiError(w, res.status, string(res.body))
 		return
 	}
 	defer res.resp.Body.Close()
 	raw, err := io.ReadAll(res.resp.Body)
 	if err != nil {
+		tr.End("network_error", "upstream read: "+err.Error())
 		openaiError(w, 502, "upstream read error: "+err.Error())
 		return
 	}
@@ -757,6 +775,7 @@ func openaiResponses(w http.ResponseWriter, r *http.Request) {
 	resp := buildResponseObject(req.Model, content, reasoning, finish, calls,
 		gr.UsageMetadata.PromptTokenCount, gr.UsageMetadata.CandidatesTokenCount, gr.UsageMetadata.TotalTokenCount)
 	w.Header().Set("Content-Type", "application/json")
+	tr.Chunk()
 	json.NewEncoder(w).Encode(resp)
 }
 
@@ -810,12 +829,17 @@ func buildResponseObject(model, content, reasoning, finish string, calls []fnCal
 }
 
 func responsesStream(w http.ResponseWriter, r *http.Request, base string, body map[string]any, modelSent string, keyOverride string, dynPool *DynamicPool) {
+	tr := traceStart("responses", base, true)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "streamGenerateContent", body, true, keyOverride, dynPool)
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		openaiError(w, res.status, string(res.body))
 		return
 	}
@@ -828,6 +852,7 @@ func responsesStream(w http.ResponseWriter, r *http.Request, base string, body m
 	rsID := "rs" + msgID[3:]
 
 	emit := func(event string, data map[string]any) {
+		tr.Chunk() // one relayed SSE event
 		b, _ := json.Marshal(data)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		if flusher != nil {

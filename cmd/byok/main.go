@@ -291,9 +291,13 @@ type upResult struct {
 	status int
 	body   []byte
 	resp   *http.Response // set only when status==200 (caller closes)
+	// trace/label fields (filled by postUpstream/doUpstream; zero-value OK)
+	keyLabel string // e.g. "vr:ABCD" / "ai:WXYZ" — provider + last 4 chars
+	via      string // direct / tor:host#N / socks-tor
+	attempts int    // upstream attempts consumed
 }
 
-func postUpstream(model, action string, body any, stream bool, keyOverride string, dynPool *DynamicPool) (*upResult, error) {
+func postUpstream(model, action string, body any, stream bool, keyOverride string, dynPool *DynamicPool) (res *upResult, err error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -319,7 +323,18 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 	if len(byokKeys) > 0 {
 		byokStart = int(byokRobin.Add(1)-1) % len(byokKeys)
 	}
+	// trace/label bookkeeping: key/via/attempt count this exchange used
+	lastUpKey, lastVia := "", "direct"
+	attemptN := 0
+	defer func() {
+		if res != nil {
+			res.keyLabel = keyLabel(lastUpKey)
+			res.via = lastVia
+			res.attempts = attemptN
+		}
+	}()
 	for i := 0; i < attempts; i++ {
+		attemptN = i + 1
 		var upKey string
 		if len(byokKeys) > 0 {
 			upKey = byokKeys[(byokStart+i)%len(byokKeys)]
@@ -343,27 +358,60 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 			}
 		}
 		lastKey = upKey
+		lastUpKey = upKey
 		// Provider routing: vr:/ai: tag or prefix — each attempt dials the
 		// endpoint its key belongs to (mixed static pools + direct BYOK keys).
+		// VERTEX + tor fronts (TOR_PROXY_URL): race ALL fronts concurrently and
+		// keep the first 200 — each front is a URL-rewrite relay rotating its
+		// tor exit per request, so N copies race N distinct IP pools. AI Studio
+		// always dials direct (tor exits are challenged there).
 		prov, bareK := resolveProvider(upKey)
-		req, err := http.NewRequest("POST", providerURL(prov, model, action, stream), bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("x-goog-api-key", bareK)
-		req.Header.Set("Content-Type", "application/json")
-		// Tor egress: rotate circuit (rate-limited to Tor's 10s NEWNYM floor),
-		// then dial through the SOCKS5 client when enabled.
-		hc := upClient
-		if tor != nil {
-			tor.rotateNewnym()
-			hc = tor.client
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			log.Printf("[byok] attempt %d/%d network error: %v", i+1, attempts, err)
-			time.Sleep(time.Duration(600*(i+1)+rand.Intn(400)) * time.Millisecond)
-			continue
+		targetURL := providerURL(prov, model, action, stream)
+		var resp *http.Response
+		if torFrontsActive(prov) {
+			lastVia = "tor-front"
+			tres, tvia := torFrontRace(targetURL, raw, bareK)
+			if tvia != "" {
+				lastVia = tvia
+			}
+			if tres == nil {
+				log.Printf("[byok] attempt %d/%d tor-front race: every front errored", i+1, attempts)
+				time.Sleep(time.Duration(600*(i+1)+rand.Intn(400)) * time.Millisecond)
+				continue
+			}
+			if tres.status == 200 {
+				resp = tres.resp // live winner or salvaged synth — both stream fine
+			} else {
+				// synth a Response so the shared ladder below (salvage/flip/
+				// penalty/retryable/key-level) runs unchanged on the race's
+				// most-informative failure
+				resp = &http.Response{
+					StatusCode: tres.status,
+					Body:       io.NopCloser(bytes.NewReader(tres.body)),
+					Header:     make(http.Header),
+				}
+			}
+		} else {
+			req, err := http.NewRequest("POST", targetURL, bytes.NewReader(raw))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("x-goog-api-key", bareK)
+			req.Header.Set("Content-Type", "application/json")
+			// Tor egress: rotate circuit (rate-limited to Tor's 10s NEWNYM floor),
+			// then dial through the SOCKS5 client when enabled.
+			hc := upClient
+			if tor != nil {
+				tor.rotateNewnym()
+				hc = tor.client
+				lastVia = "socks-tor"
+			}
+			resp, err = hc.Do(req)
+			if err != nil {
+				log.Printf("[byok] attempt %d/%d network error: %v", i+1, attempts, err)
+				time.Sleep(time.Duration(600*(i+1)+rand.Intn(400)) * time.Millisecond)
+				continue
+			}
 		}
 		if resp.StatusCode == 200 {
 			if pool != nil {
@@ -1114,18 +1162,24 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		streamOpenAI(w, r, base, body, req.Model, r.Header.Get("X-Upstream-Key"), dpFrom(r))
 		return
 	}
+	tr := traceStart("chat", base, false)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "generateContent", body, false, r.Header.Get("X-Upstream-Key"), dpFrom(r))
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		openaiError(w, res.status, string(res.body))
 		return
 	}
 	defer res.resp.Body.Close()
 	raw, err := io.ReadAll(res.resp.Body)
 	if err != nil {
+		tr.End("network_error", "upstream read: "+err.Error())
 		openaiError(w, 502, "upstream read error: "+err.Error())
 		return
 	}
@@ -1175,6 +1229,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
+	tr.Chunk() // whole-body response delivered in one piece
 	json.NewEncoder(w).Encode(out)
 }
 
@@ -1204,12 +1259,17 @@ func sseHeaders(w http.ResponseWriter) {
 }
 
 func streamOpenAI(w http.ResponseWriter, r *http.Request, base string, body map[string]any, modelSent string, keyOverride string, dynPool *DynamicPool) {
+	tr := traceStart("chat", base, true)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "streamGenerateContent", body, true, keyOverride, dynPool)
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		openaiError(w, res.status, string(res.body))
 		return
 	}
@@ -1227,6 +1287,7 @@ func streamOpenAI(w http.ResponseWriter, r *http.Request, base string, body map[
 	var usagePrompt, usageCompletion, usageTotal int // last chunk that carried usageMetadata wins
 
 	emit := func(delta map[string]any, fin any) {
+		tr.Chunk() // one relayed SSE event
 		b, _ := json.Marshal(map[string]any{
 			"id": id, "object": "chat.completion.chunk", "created": created, "model": modelSent,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": fin}},
@@ -1431,12 +1492,17 @@ func geminiHandler(w http.ResponseWriter, r *http.Request) {
 		delete(body, "safetySettings")
 	}
 
+	tr := traceStart("gemini", base, stream)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, act, body, stream, r.Header.Get("X-Upstream-Key"), dpFrom(r))
+	tr.Upstream(res, err)
 	if err != nil {
+		tr.End("network_error", err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
 	if res.status != 200 {
+		tr.End("upstream_error", string(res.body))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(res.status)
 		w.Write(res.body)
@@ -1449,6 +1515,7 @@ func geminiHandler(w http.ResponseWriter, r *http.Request) {
 		sc := bufio.NewScanner(res.resp.Body)
 		sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
 		for sc.Scan() {
+			tr.Chunk() // one relayed SSE line
 			fmt.Fprintln(w, sc.Text())
 			if flusher != nil {
 				flusher.Flush()
@@ -1458,9 +1525,11 @@ func geminiHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	raw2, err := io.ReadAll(res.resp.Body)
 	if err != nil {
+		tr.End("network_error", "upstream read: "+err.Error())
 		openaiError(w, 502, err.Error())
 		return
 	}
+	tr.Chunk()
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(raw2)
 }
@@ -1483,6 +1552,15 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 			"exitIP":  tor.exitIP(),
 		}
 	}
+	if len(torFronts) > 0 {
+		out["torFronts"] = map[string]any{
+			"enabled": true,
+			"count":   len(torFronts),
+			"urls":    torFrontURLs(),
+			"note":    "vertex-only; first-200-wins race through tor relays",
+		}
+	}
+	out["last_requests"] = traceViews()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 }
@@ -1639,6 +1717,14 @@ func main() {
 		pool = newKeyPool(upstreamKeys)
 		log.Printf("[byok] key pool online: %d key(s); 429-quota cools a key 15m; 5 failures marks it dead", len(upstreamKeys))
 	}
+	// Tor URL-rewrite fronts (optional, VERTEX only): TOR_PROXY_URL races
+	// tor-relay fronts per vertex attempt, first 200 wins.
+	initTorFronts()
+	if len(torFronts) > 0 {
+		log.Printf("[byok] TOR FRONTS enabled: %d candidate(s) across %d URL(s) — vertex-only, first-200-wins race",
+			len(torFronts), len(torFrontURLs()))
+	}
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8070"

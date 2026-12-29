@@ -46,7 +46,18 @@ func dpFrom(r *http.Request) *DynamicPool {
 // ---------- shared single upstream attempt ----------
 
 // doUpstream performs ONE upstream POST with the given key. Tor-aware.
+// Vertex + tor fronts: races ALL fronts (first 200 wins); AI Studio dials
+// direct — detected by the AI-Studio URL prefix.
 func doUpstream(url string, raw []byte, stream bool, key string) (*upResult, error) {
+	if len(torFronts) > 0 && !strings.HasPrefix(url, aiStudioBase) {
+		res, via := torFrontRace(url, raw, key)
+		if res == nil {
+			return nil, errors.New("tor fronts: every front errored")
+		}
+		res.via = via
+		res.keyLabel = keyLabel(key)
+		return res, nil
+	}
 	req, err := http.NewRequest("POST", url, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -54,25 +65,28 @@ func doUpstream(url string, raw []byte, stream bool, key string) (*upResult, err
 	req.Header.Set("x-goog-api-key", key)
 	req.Header.Set("Content-Type", "application/json")
 	hc := upClient
+	via := "direct"
 	if tor != nil {
 		tor.rotateNewnym() // floor-limited; per-connection SOCKS identity does the real rotation
 		hc = tor.client
+		via = "socks-tor"
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	lbl := keyLabel(key)
 	if resp.StatusCode == 200 {
-		return &upResult{status: 200, resp: resp}, nil
+		return &upResult{status: 200, resp: resp, keyLabel: lbl, via: via}, nil
 	}
 	sniff, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	// AI Studio occasionally returns 503 WITH the completed answer in the
 	// body — salvage it as a 200 (same behavior as the static pool path).
 	if bodyHasCandidates(sniff) {
-		return &upResult{status: 200, resp: synthOKResponse(sniff)}, nil
+		return &upResult{status: 200, resp: synthOKResponse(sniff), keyLabel: lbl, via: via}, nil
 	}
-	return &upResult{status: resp.StatusCode, body: sniff}, nil
+	return &upResult{status: resp.StatusCode, body: sniff, keyLabel: lbl, via: via}, nil
 }
 
 func jitterSleep(base time.Duration) {
@@ -82,11 +96,9 @@ func jitterSleep(base time.Duration) {
 	time.Sleep(base + time.Duration(rand.Int63n(int64(base)+1)))
 }
 
+// maskKey renders the display label: provider + last 4 chars ("vr:ABCD").
 func maskKey(k string) string {
-	if len(k) > 20 {
-		return k[:12] + "..." + k[len(k)-4:]
-	}
-	return k
+	return keyLabel(k)
 }
 
 // ---------- pool config & runtime ----------
