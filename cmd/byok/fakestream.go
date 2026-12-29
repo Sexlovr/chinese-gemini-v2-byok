@@ -92,7 +92,7 @@ func splitForMode(text, mode string) []string {
 		rrs := []rune(text)
 		out := make([]string, len(rrs))
 		for i, r := range rrs {
-				out[i] = string(r)
+			out[i] = string(r)
 		}
 		return out
 	}

@@ -31,6 +31,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type torFront struct {
@@ -40,6 +41,25 @@ type torFront struct {
 }
 
 var torFronts []torFront
+
+var torFrontsMu sync.RWMutex
+
+// activeTorFronts snapshots the racing candidates — the admin dashboard can
+// swap the set at runtime, so hot paths must never read the package var.
+func activeTorFronts() []torFront {
+	torFrontsMu.RLock()
+	defer torFrontsMu.RUnlock()
+	out := make([]torFront, len(torFronts))
+	copy(out, torFronts)
+	return out
+}
+
+// setTorFronts atomically swaps the racing set (boot env / admin settings).
+func setTorFronts(list []torFront) {
+	torFrontsMu.Lock()
+	torFronts = list
+	torFrontsMu.Unlock()
+}
 
 // initTorFronts parses TOR_PROXY_URL (comma list; each entry may carry
 // ?key=SECRET) and expands each URL into TOR_COPIES racing candidates.
@@ -52,13 +72,21 @@ func initTorFronts() {
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TOR_COPIES"))); err == nil && v > 0 {
 		copies = v
 	}
+	setTorFronts(parseTorFrontList(raw, copies))
+}
+
+// parseTorFrontList expands a comma/newline list of front URLs (each entry
+// may carry ?key=SECRET; "direct" entries are skipped) into `copies` racing
+// candidates each. Shared by the env boot path and the admin dashboard.
+func parseTorFrontList(raw string, copies int) []torFront {
 	if copies < 1 {
 		copies = 1
 	}
 	if copies > 8 {
 		copies = 8
 	}
-	for _, w := range strings.Split(raw, ",") {
+	var out []torFront
+	for _, w := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
 		w = strings.TrimSpace(w)
 		if w == "" || strings.EqualFold(w, "direct") {
 			continue
@@ -69,13 +97,14 @@ func initTorFronts() {
 			host = u.Host
 		}
 		for i := 1; i <= copies; i++ {
-			torFronts = append(torFronts, torFront{
+			out = append(out, torFront{
 				base: base,
 				key:  secret,
 				tag:  fmt.Sprintf("tor:%s#%d", host, i),
 			})
 		}
 	}
+	return out
 }
 
 // splitFrontSecret splits an optional ?key= secret off the front base URL and
@@ -108,14 +137,14 @@ func torFrontURL(f torFront, target string) string {
 
 // torFrontsActive reports whether tor-front routing applies to a provider.
 func torFrontsActive(provider string) bool {
-	return provider == "vertex" && len(torFronts) > 0
+	return provider == "vertex" && len(activeTorFronts()) > 0
 }
 
 // torFrontURLs returns the distinct front base URLs (for /health).
 func torFrontURLs() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, f := range torFronts {
+	for _, f := range activeTorFronts() {
 		if !seen[f.base] {
 			seen[f.base] = true
 			out = append(out, f.base)
@@ -151,9 +180,9 @@ func frontFailRank(o frontOutcome) int {
 // error-with-candidates body) wins — latecomers are drained in the background
 // so their bodies don't leak. All-failed → the most informative failure.
 // Returns (nil, "") only when every front hit a network error.
-func torFrontRace(target string, raw []byte, apiKey string) (*upResult, string) {
-	ch := make(chan frontOutcome, len(torFronts))
-	for _, f := range torFronts {
+func torFrontRace(fronts []torFront, target string, raw []byte, apiKey string) (*upResult, string) {
+	ch := make(chan frontOutcome, len(fronts))
+	for _, f := range fronts {
 		go func(f torFront) {
 			req, err := http.NewRequest("POST", torFrontURL(f, target), bytes.NewReader(raw))
 			if err != nil {
@@ -164,7 +193,7 @@ func torFrontRace(target string, raw []byte, apiKey string) (*upResult, string) 
 			req.Header.Set("Content-Type", "application/json")
 			// upClient dials the front DIRECTLY — the front itself is the tor
 			// hop. ResponseHeaderTimeout (300s) still guards wedged fronts.
-			resp, err := upClient.Do(req)
+			resp, err := upHTTP().Do(req)
 			if err != nil {
 				ch <- frontOutcome{err: err}
 				return
@@ -184,7 +213,7 @@ func torFrontRace(target string, raw []byte, apiKey string) (*upResult, string) 
 	}
 
 	var best *frontOutcome
-	for i := 0; i < len(torFronts); i++ {
+	for i := 0; i < len(fronts); i++ {
 		o := <-ch
 		if o.err == nil && o.res != nil && o.res.status == 200 {
 			go func(n int) { // drain the latecomers
@@ -194,7 +223,7 @@ func torFrontRace(target string, raw []byte, apiKey string) (*upResult, string) 
 						l.res.resp.Body.Close()
 					}
 				}
-			}(len(torFronts) - i - 1)
+			}(len(fronts) - i - 1)
 			return o.res, o.via
 		}
 		if best == nil || frontFailRank(o) < frontFailRank(*best) {

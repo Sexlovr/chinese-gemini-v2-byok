@@ -46,6 +46,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,14 +66,48 @@ var upstreamBase = func() string {
 // upClient bounds connect/TLS/header-wait so a black-holed upstream can't
 // wedge a handler goroutine. Body streaming AFTER headers is unbounded —
 // deep-thinking generations and SSE relays legitimately run for minutes.
-var upClient = &http.Client{
-	Transport: &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 300 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-	},
+// The header-wait deadline is DASHBOARD-CONTROLLED at runtime: the pointer
+// is swapped by setUpstreamTimeout (in-flight requests keep the old client;
+// old idle connections age out of the pool by themselves).
+var (
+	upClient           atomic.Pointer[http.Client]
+	upstreamTimeoutSec atomic.Int64 // display mirror of the live deadline
+)
+
+// buildUpClient assembles the shared upstream client with the given
+// response-header wait.
+func buildUpClient(headerWait time.Duration) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: headerWait,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
+}
+
+// upHTTP returns the live upstream client (nil-safe: pre-main callers get a
+// 300s-default instance).
+func upHTTP() *http.Client {
+	if c := upClient.Load(); c != nil {
+		return c
+	}
+	upClient.CompareAndSwap(nil, buildUpClient(300*time.Second))
+	return upClient.Load()
+}
+
+// setUpstreamTimeout swaps the live header-wait deadline (30-600s).
+func setUpstreamTimeout(sec int) {
+	if sec < 30 {
+		sec = 30
+	}
+	if sec > 600 {
+		sec = 600
+	}
+	upstreamTimeoutSec.Store(int64(sec))
+	upClient.Store(buildUpClient(time.Duration(sec) * time.Second))
 }
 
 // Model list — live-probed against upstream via countTokens (2026-09-05, key
@@ -370,7 +405,7 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 		var resp *http.Response
 		if torFrontsActive(prov) {
 			lastVia = "tor-front"
-			tres, tvia := torFrontRace(targetURL, raw, bareK)
+			tres, tvia := torFrontRace(activeTorFronts(), targetURL, raw, bareK)
 			if tvia != "" {
 				lastVia = tvia
 			}
@@ -400,7 +435,7 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 			req.Header.Set("Content-Type", "application/json")
 			// Tor egress: rotate circuit (rate-limited to Tor's 10s NEWNYM floor),
 			// then dial through the SOCKS5 client when enabled.
-			hc := upClient
+			hc := upHTTP()
 			if tor != nil {
 				tor.rotateNewnym()
 				hc = tor.client
@@ -769,7 +804,7 @@ func imagePart(ref string) (map[string]any, error) {
 	}
 	// Generic Go UA gets 403 from Wikimedia & co — send an identifying one.
 	req2.Header.Set("User-Agent", "byok-gateway/1.0 (image fetch)")
-	resp, err := upClient.Do(req2)
+	resp, err := upHTTP().Do(req2)
 	if err != nil {
 		return nil, fmt.Errorf("fetch image: %v", err)
 	}
@@ -1552,14 +1587,15 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 			"exitIP":  tor.exitIP(),
 		}
 	}
-	if len(torFronts) > 0 {
+	if fronts := activeTorFronts(); len(fronts) > 0 {
 		out["torFronts"] = map[string]any{
 			"enabled": true,
-			"count":   len(torFronts),
+			"count":   len(fronts),
 			"urls":    torFrontURLs(),
 			"note":    "vertex-only; first-200-wins race through tor relays",
 		}
 	}
+	out["timeoutSec"] = upstreamTimeoutSec.Load()
 	out["last_requests"] = traceViews()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
@@ -1718,12 +1754,20 @@ func main() {
 		log.Printf("[byok] key pool online: %d key(s); 429-quota cools a key 15m; 5 failures marks it dead", len(upstreamKeys))
 	}
 	// Tor URL-rewrite fronts (optional, VERTEX only): TOR_PROXY_URL races
-	// tor-relay fronts per vertex attempt, first 200 wins.
+	// tor-relay fronts per vertex attempt, first 200 wins. The admin
+	// dashboard can replace all of this at runtime (saved settings win over
+	// env defaults whenever they exist).
 	initTorFronts()
-	if len(torFronts) > 0 {
+	if fronts := activeTorFronts(); len(fronts) > 0 {
 		log.Printf("[byok] TOR FRONTS enabled: %d candidate(s) across %d URL(s) — vertex-only, first-200-wins race",
-			len(torFronts), len(torFrontURLs()))
+			len(fronts), len(torFrontURLs()))
 	}
+	// Upstream deadline: REQUEST_TIMEOUT_SECONDS at boot, /admin live after.
+	bootTimeout := 300
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("REQUEST_TIMEOUT_SECONDS"))); err == nil && v >= 30 && v <= 600 {
+		bootTimeout = v
+	}
+	setUpstreamTimeout(bootTimeout)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -1742,6 +1786,13 @@ func main() {
 	}
 	poolsN, keysN := mgr.counts()
 	log.Printf("[byok] manager online: %d pool(s), %d upstream key(s), state at %s", poolsN, keysN, dataDir)
+	// Persisted dashboard settings (routing + timeout) override env defaults.
+	if mgr.hasSettings() {
+		s := mgr.settingsSnapshot()
+		applyRuntimeSettings(s)
+		log.Printf("[byok] applied saved dashboard settings: tor=%v copies=%d timeout=%ds",
+			s.TorEnabled, s.TorCopies, s.TimeoutSec)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler)
@@ -1769,6 +1820,8 @@ func main() {
 			adminAuth(adminPoolDelete)(w, r)
 		case "/admin/api/pool/reset":
 			adminAuth(adminPoolReset)(w, r)
+		case "/admin/api/settings":
+			adminAuth(adminSettings)(w, r)
 		case "/admin/api/password":
 			adminAuth(adminPassword)(w, r)
 		default:

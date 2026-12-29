@@ -9,7 +9,6 @@ package main
 // <DATA_DIR>/byok-state.json.
 
 import (
-	"log"
 	"bytes"
 	"context"
 	crand "crypto/rand"
@@ -19,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"math/rand"
 	"net/http"
 	"os"
@@ -49,8 +49,8 @@ func dpFrom(r *http.Request) *DynamicPool {
 // Vertex + tor fronts: races ALL fronts (first 200 wins); AI Studio dials
 // direct — detected by the AI-Studio URL prefix.
 func doUpstream(url string, raw []byte, stream bool, key string) (*upResult, error) {
-	if len(torFronts) > 0 && !strings.HasPrefix(url, aiStudioBase) {
-		res, via := torFrontRace(url, raw, key)
+	if fronts := activeTorFronts(); len(fronts) > 0 && !strings.HasPrefix(url, aiStudioBase) {
+		res, via := torFrontRace(fronts, url, raw, key)
 		if res == nil {
 			return nil, errors.New("tor fronts: every front errored")
 		}
@@ -64,7 +64,7 @@ func doUpstream(url string, raw []byte, stream bool, key string) (*upResult, err
 	}
 	req.Header.Set("x-goog-api-key", key)
 	req.Header.Set("Content-Type", "application/json")
-	hc := upClient
+	hc := upHTTP()
 	via := "direct"
 	if tor != nil {
 		tor.rotateNewnym() // floor-limited; per-connection SOCKS identity does the real rotation
@@ -439,9 +439,10 @@ func poolErrJSON(msg string) []byte {
 // ---------- manager: persistence, sessions, admin auth ----------
 
 type stateFile struct {
-	Salt      string       `json:"salt"`
-	AdminHash string       `json:"adminHash"`
-	Pools     []PoolConfig `json:"pools"`
+	Salt      string           `json:"salt"`
+	AdminHash string           `json:"adminHash"`
+	Pools     []PoolConfig     `json:"pools"`
+	Settings  *RuntimeSettings `json:"settings,omitempty"`
 }
 
 type loginBucket struct {
@@ -457,6 +458,9 @@ type Manager struct {
 	pools     []*DynamicPool
 	sessions  map[string]time.Time
 	logins    map[string]*loginBucket
+
+	settings RuntimeSettings
+	hasSaved bool // settings ever saved via the dashboard
 }
 
 func hashPassword(salt, pw string) string {
@@ -506,6 +510,10 @@ func loadManager(dataDir string) (*Manager, error) {
 			for _, cfg := range st.Pools {
 				m.pools = append(m.pools, newDynamicPool(cfg))
 			}
+			if st.Settings != nil {
+				m.settings = *st.Settings
+				m.hasSaved = true
+			}
 		}
 	}
 	if m.salt == "" {
@@ -526,6 +534,10 @@ func (m *Manager) saveLocked() {
 	st := stateFile{Salt: m.salt, AdminHash: m.adminHash}
 	for _, dp := range m.pools {
 		st.Pools = append(st.Pools, dp.cfg)
+	}
+	if m.hasSaved {
+		s := m.settings
+		st.Settings = &s
 	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -604,7 +616,7 @@ func (m *Manager) upsertPool(cfg PoolConfig) (string, error) {
 	for _, k := range cfg.UpstreamKeys {
 		k = strings.TrimSpace(k)
 		if k == "" || seen[k] {
-				continue
+			continue
 		}
 		seen[k] = true
 		keys = append(keys, k)
@@ -681,7 +693,7 @@ type keyView struct {
 	QuotaHits        int    `json:"quotaHits"`
 	Failures         int    `json:"failures"`
 	CooldownRemainMs int64  `json:"cooldownRemainMs"`
-	LastError         string `json:"lastError"`
+	LastError        string `json:"lastError"`
 }
 
 type poolView struct {
@@ -708,10 +720,10 @@ func (m *Manager) poolViews() []poolView {
 		dp.mu.Lock()
 		v := poolView{
 			ID: dp.cfg.ID, Name: dp.cfg.Name, ClientKey: dp.cfg.ClientKey,
-			KeyCount:     len(dp.cfg.UpstreamKeys),
-			RoundRobin:   dp.cfg.RoundRobin, RetryOnError: dp.cfg.RetryOnError,
-			MaxRetries:   dp.cfg.MaxRetries, RaceMode: dp.cfg.RaceMode,
-			RaceWidth:    dp.cfg.RaceWidth, CooldownMin: dp.cfg.CooldownMin,
+			KeyCount:   len(dp.cfg.UpstreamKeys),
+			RoundRobin: dp.cfg.RoundRobin, RetryOnError: dp.cfg.RetryOnError,
+			MaxRetries: dp.cfg.MaxRetries, RaceMode: dp.cfg.RaceMode,
+			RaceWidth: dp.cfg.RaceWidth, CooldownMin: dp.cfg.CooldownMin,
 		}
 		for _, k := range dp.cfg.UpstreamKeys {
 			st := dp.stats[k]
@@ -796,4 +808,97 @@ func (m *Manager) setPassword(pw string) {
 	defer m.mu.Unlock()
 	m.adminHash = hashPassword(m.salt, pw)
 	m.saveLocked()
+}
+
+// ---------- dashboard runtime settings ----------
+
+// RuntimeSettings — live controls from /admin: tor-front routing + race
+// copies + upstream deadline. Persisted in byok-state.json so they survive
+// redeploys; saved values override the env defaults (TOR_PROXY_URL /
+// TOR_COPIES / REQUEST_TIMEOUT_SECONDS only seed the boot state).
+type RuntimeSettings struct {
+	TorEnabled bool   `json:"torEnabled"`
+	TorFronts  string `json:"torFronts"`  // comma/newline list; ?key=SECRET per entry
+	TorCopies  int    `json:"torCopies"`  // racing copies per front (1-8)
+	TimeoutSec int    `json:"timeoutSec"` // upstream header-wait deadline (30-600s)
+}
+
+func (s RuntimeSettings) normalized() RuntimeSettings {
+	if s.TorCopies < 1 {
+		s.TorCopies = 3
+	}
+	if s.TorCopies > 8 {
+		s.TorCopies = 8
+	}
+	if s.TimeoutSec == 0 {
+		s.TimeoutSec = int(upstreamTimeoutSec.Load()) // unset = keep current
+	}
+	if s.TimeoutSec < 30 {
+		s.TimeoutSec = 30
+	}
+	if s.TimeoutSec > 600 {
+		s.TimeoutSec = 600
+	}
+	return s
+}
+
+// applyRuntimeSettings swaps the live tor-front set and upstream deadline.
+// TorEnabled=false keeps the saved URL list but routes everything direct.
+func applyRuntimeSettings(s RuntimeSettings) {
+	s = s.normalized()
+	setUpstreamTimeout(s.TimeoutSec)
+	var list []torFront
+	if s.TorEnabled {
+		list = parseTorFrontList(s.TorFronts, s.TorCopies)
+	}
+	setTorFronts(list)
+}
+
+// settingsSnapshot returns the persisted dashboard settings.
+func (m *Manager) settingsSnapshot() RuntimeSettings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settings
+}
+
+func (m *Manager) hasSettings() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasSaved
+}
+
+// liveSettings returns what the settings FORM should prefill: saved settings
+// when they exist, otherwise the current boot state (env fronts + deadline).
+func (m *Manager) liveSettings() RuntimeSettings {
+	m.mu.Lock()
+	saved, has := m.settings, m.hasSaved
+	m.mu.Unlock()
+	if has {
+		return saved
+	}
+	urls := torFrontURLs()
+	copies := 3
+	if len(urls) > 0 {
+		if c := len(activeTorFronts()) / len(urls); c > 0 {
+			copies = c
+		}
+	}
+	return RuntimeSettings{
+		TorEnabled: len(activeTorFronts()) > 0,
+		TorFronts:  strings.Join(urls, ", "),
+		TorCopies:  copies,
+		TimeoutSec: int(upstreamTimeoutSec.Load()),
+	}
+}
+
+// updateSettings persists, applies live, and returns the normalized result.
+func (m *Manager) updateSettings(s RuntimeSettings) RuntimeSettings {
+	s = s.normalized()
+	m.mu.Lock()
+	m.settings = s
+	m.hasSaved = true
+	m.saveLocked()
+	m.mu.Unlock()
+	applyRuntimeSettings(s)
+	return s
 }

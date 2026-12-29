@@ -107,6 +107,8 @@ TOR_COPIES=3   # each URL expands to N racing candidates (default 3, max 8)
 - Semantics: per-key retry ladder unchanged — per-key failures rotate keys, retries re-race the fronts; a 503-with-candidates body still gets salvaged; fronts carry no cooldown state (tor transient errors are circuit-rotation noise).
 - `/health` shows `torFronts: {count, urls}`.
 
+**All of it is live-controlled from the dashboard** — `/admin` → *Routing & Timeouts*: front URL list, on/off toggle, race copies, and the upstream deadline (30-600s). Saved settings persist in `byok-state.json` and override the env defaults after a redeploy; `TOR_PROXY_URL` / `TOR_COPIES` / `REQUEST_TIMEOUT_SECONDS` only seed the boot state. The *Last Requests* table renders the same trace ring as `/health` `last_requests` right inside the dashboard.
+
 ### Deploy with Tor (Railway)
 
 1. Base the service on the `byok` branch; build target `byok`.
