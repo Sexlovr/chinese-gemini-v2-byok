@@ -101,7 +101,10 @@ func splitForMode(text, mode string) []string {
 // fakeStreamOpenAI performs the non-stream upstream call, then replays the
 // assembled content as an OpenAI SSE stream paced over spec.seconds.
 func fakeStreamOpenAI(w http.ResponseWriter, r *http.Request, base string, body map[string]any, modelSent string, keyOverride string, dynPool *DynamicPool, spec fakestreamSpec) {
+	tr := traceStart("fakestream", base, true)
+	defer tr.End("ok", "")
 	res, err := postUpstream(base, "generateContent", body, false, keyOverride, dynPool)
+	tr.Upstream(res, err)
 	if err != nil {
 		openaiError(w, 502, err.Error())
 		return

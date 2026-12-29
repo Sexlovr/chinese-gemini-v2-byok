@@ -152,6 +152,22 @@ func byokCredentialKeys(cred string) []string {
 	return keys
 }
 
+// keyLabel renders a display name for traces/stats/logs: provider prefix +
+// last 4 chars of the key — "vr:ABCD" (Vertex) / "ai:WXYZ" (AI Studio).
+// Tags and auto-detected flips are honored via resolveProvider; the label
+// never contains key material beyond the last 4 characters.
+func keyLabel(key string) string {
+	p, bare := resolveProvider(key)
+	suffix := "????"
+	if len(bare) >= 4 {
+		suffix = bare[len(bare)-4:]
+	}
+	if p == "ai-studio" {
+		return "ai:" + suffix
+	}
+	return "vr:" + suffix
+}
+
 // providerURL builds the upstream URL for a provider.
 func providerURL(provider, model, action string, stream bool) string {
 	base := upstreamBase

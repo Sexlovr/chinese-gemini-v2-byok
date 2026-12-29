@@ -62,6 +62,11 @@ Any of `?key=`, `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`:
 - section form: `ai=k1,k2;vr=k3`
 - explicit tags: `ai:KEY` / `vr:KEY`
 
+Keys are displayed everywhere (logs, `/health last_requests`) as **provider + last 4 chars** — `vr:ABCD` (Vertex) / `ai:WXYZ` (AI Studio) — never a leaky prefix.
+
+### Last-request trace
+
+`GET /health` carries `last_requests` (50 most recent, newest first): `chunks` delivered to the client, upstream `status` + `error` snippet, `attempts`, key label, `via`, and view-time diagnostics for in-flight requests (`hung-no-first-byte` / `stalled-mid-stream` — 120s without progress).
 ### Point clients at it
 
 ```bash

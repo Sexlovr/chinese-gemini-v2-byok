@@ -92,6 +92,21 @@ Set `TOR_ENABLED=1` and **all** upstream `aiplatform.googleapis.com` traffic exi
 
 Honest expectation-setting (live-probed Sept 1): the express-key quota is **project-bound** (429 RESOURCE_EXHAUSTED on the project bucket), so Tor does **not** multiply your daily quota. What it does do: (1) rotates the egress fingerprint — relevant to the per-window admit shaping we saw on `gemini-3.7-flash`, and (2) hides your origin IP from Google. For real throughput, add more AQ keys from different projects via `VERTEX_KEYS` (or have clients bring their own).
 
+### Tor URL-rewrite fronts (optional — no local Tor daemon needed)
+
+Set `TOR_PROXY_URL` to one or more **public tor-relay fronts** (comma list, each may carry `?key=SECRET`) and every **Vertex** attempt races them all — first 200 wins, losers drained:
+
+```
+TOR_PROXY_URL="https://front1.example?key=shh,https://front2.example"
+TOR_COPIES=3   # each URL expands to N racing candidates (default 3, max 8)
+```
+
+- **URL-rewrite mode** (imported from the railway branch's `tor_proxy_url`): requests go to `{front}/proxy?url={escaped-target}[&key=]`, the relay pipes them through tor and rotates its exit IP per request (NEWNYM) — so ONE URL × N copies genuinely races N distinct IP pools.
+- **VERTEX ONLY.** AI Studio keys always dial direct (tor exits are challenged against `generativelanguage`).
+- No daemon, no SOCKS — works anywhere the service can make outbound HTTPS calls (Railway, HF, Cloud Run).
+- Semantics: per-key retry ladder unchanged — per-key failures rotate keys, retries re-race the fronts; a 503-with-candidates body still gets salvaged; fronts carry no cooldown state (tor transient errors are circuit-rotation noise).
+- `/health` shows `torFronts: {count, urls}`.
+
 ### Deploy with Tor (Railway)
 
 1. Base the service on the `byok` branch; build target `byok`.
@@ -99,6 +114,25 @@ Honest expectation-setting (live-probed Sept 1): the express-key quota is **proj
 3. Set env: `TOR_ENABLED=1` (+ optionally `TOR_SOCKS`/`TOR_CONTROL` overrides).
 4. `cmd/byok/start-tor.sh` (wired via `entrypoint.hf.sh` when `BUILD_TARGET=byok`) boots the daemon, waits for the SOCKS port, then execs the gateway. Tor runs with `IsolateDestAddr` so different upstream hosts never share a circuit.
 5. Verify on `/health` — the `tor.exitIP` field should differ from your Railway egress IP, and change across calls ≥10s apart.
+
+## Last-request trace (what ACTUALLY happened)
+
+`GET /health` now carries `last_requests` — the 50 most recent client requests, newest first:
+
+```json
+{
+  "id": 2, "ts": "2026-12-29T07:47:33Z", "surface": "chat",
+  "model": "gemini-4-neon", "stream": true,
+  "key": "vr:1234", "via": "tor:front.example#2",
+  "attempts": 1, "status": 200, "chunks": 3, "outcome": "ok"
+}
+```
+
+- **chunks** — how many SSE events reached the client (non-stream = 1). The "did it deliver or just hang" answer.
+- **status / error** — what upstream actually said (or the network error).
+- **key** — provider + last 4 chars only: `vr:ABCD` (Vertex) / `ai:WXYZ` (AI Studio). Never a prefix that could leak key material.
+- **via** — egress: `direct` / `socks-tor` / `tor:host#N` (which front won the race).
+- **outcome** — `ok` / `upstream_error` / `network_error`; in-flight requests get view-time diagnostics: `hung-no-first-byte` (120s without a first chunk) / `stalled-mid-stream` (120s without chunk progress).
 
 ## Run
 

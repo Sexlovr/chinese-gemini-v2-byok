@@ -406,6 +406,77 @@ const byokProv = new Map(); // bare key → auto-detected provider
 // traffic (the per-request `i` counter used to restart at 0 every call).
 let byokRobin = 0;
 
+// keyLabel renders a display name: provider + last 4 chars ("vr:ABCD" for
+// Vertex, "ai:WXYZ" for AI Studio) — never a prefix that could leak key
+// material.
+function keyLabel(key) {
+  const { provider, bare } = resolveProvider(key || "");
+  const suffix = bare.length >= 4 ? bare.slice(-4) : "????";
+  return (provider === "ai-studio" ? "ai:" : "vr:") + suffix;
+}
+
+// Last-request trace: ring of the 50 most recent client requests (per
+// isolate), surfaced at GET /health last_requests — chunks delivered to the
+// client, upstream status + error snippet, key label, or hung (in-flight,
+// view-time: no first byte / no chunk progress for 120s).
+const traceRing = [];
+let traceNextID = 0;
+
+function traceStart(surface, model, stream) {
+  const t = {
+    id: ++traceNextID, ts: new Date().toISOString(), surface, model, stream,
+    key: "", via: "direct", attempts: 0, status: 0, chunks: 0, lastChunk: 0,
+    ended: false, endAt: 0, outcome: "", error: "",
+  };
+  traceRing.unshift(t);
+  if (traceRing.length > 50) traceRing.length = 50;
+  return t;
+}
+
+function traceUpstream(t, res) {
+  if (!t) return;
+  if (res) {
+    t.key = res.keyLabel || t.key;
+    t.via = res.via || "direct";
+    t.attempts = res.attempts || 1;
+    t.status = res.status;
+  }
+}
+
+function traceChunk(t) {
+  if (!t) return;
+  t.chunks++;
+  t.lastChunk = Date.now();
+}
+
+function traceEnd(t, outcome, errMsg) {
+  if (!t || t.ended) return;
+  t.ended = true;
+  t.endAt = Date.now();
+  t.outcome = outcome;
+  if (errMsg) t.error = String(errMsg).slice(0, 200);
+}
+
+function traceViews() {
+  const now = Date.now();
+  return traceRing.map((t) => {
+    let outcome = t.outcome;
+    if (!t.ended) {
+      if (t.chunks === 0 && now - Date.parse(t.ts) > 120000) outcome = "hung-no-first-byte";
+      else if (t.chunks > 0 && now - t.lastChunk > 120000) outcome = "stalled-mid-stream";
+      else outcome = "in-flight";
+    }
+    const e = {
+      id: t.id, ts: t.ts, surface: t.surface, model: t.model, stream: t.stream,
+      key: t.key, via: t.via, attempts: t.attempts, status: t.status,
+      chunks: t.chunks, outcome,
+      durationMs: (t.ended ? t.endAt : now) - Date.parse(t.ts),
+    };
+    if (t.error) e.error = t.error;
+    return e;
+  });
+}
+
 // Static pool (VERTEX_KEYS/VERTEX_KEY/AI_STUDIO_KEYS env): in-isolate
 // round-robin with 15m quota cooldowns and dead-marking after 5 failures.
 const pool = {
@@ -886,14 +957,14 @@ async function postUpstream(env, model, action, body, stream, keyOverride) {
     }
     if (resp.status === 200) {
       pool.markSuccess(upKey);
-      return { status: 200, resp };
+      return { status: 200, resp, keyLabel: keyLabel(upKey), via: "direct", attempts: i + 1 };
     }
     const sniff = await resp.text();
 
     // AI Studio occasionally 503s WITH the completed answer — salvage it.
     if (bodyHasCandidates(sniff)) {
       pool.markSuccess(upKey);
-      return { status: 200, resp: synthResponse(sniff) };
+      return { status: 200, resp: synthResponse(sniff), keyLabel: keyLabel(upKey), via: "direct", attempts: i + 1 };
     }
 
     // Untagged key hit the wrong endpoint — flip its cached provider and
@@ -948,9 +1019,9 @@ async function postUpstream(env, model, action, body, stream, keyOverride) {
       if (resp.status === 429 || sniff.toLowerCase().includes("quota")) pool.markQuota(upKey);
       else pool.markFailure(upKey);
     }
-    return { status: resp.status, text: sniff };
+    return { status: resp.status, text: sniff, keyLabel: keyLabel(upKey), via: "direct", attempts: i + 1 };
   }
-  return { status: 502, text: JSON.stringify({ error: { message: "all retries failed" } }) };
+  return { status: 502, text: JSON.stringify({ error: { message: "all retries failed" } }), via: "direct" };
 }
 
 function synthResponse(text) {
@@ -1045,10 +1116,12 @@ async function chatHandler(request, env, keyOverride) {
   if (spec && req.stream) return fakeStreamOpenAI(request, env, base, body, req.model, keyOverride, spec);
   if (req.stream) return streamOpenAI(env, base, body, req.model, keyOverride);
 
+  const tr = traceStart("chat", base, false);
   const res = await postUpstream(env, base, "generateContent", body, false, keyOverride);
-  if (res.status !== 200) return openaiError(res.status, res.text);
+  traceUpstream(tr, res);
+  if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return openaiError(res.status, res.text); }
   const gr = await res.resp.json().catch(() => null);
-  if (!gr) return openaiError(502, "upstream parse error");
+  if (!gr) { traceEnd(tr, "network_error", "upstream parse error"); return openaiError(502, "upstream parse error"); }
   const { content, reasoning, finish, calls } = extractAll(gr);
   let fin = mapFinish(finish || "stop");
   const msg = { role: "assistant", content };
@@ -1066,6 +1139,8 @@ async function chatHandler(request, env, keyOverride) {
     msg.tool_calls = tcs;
     fin = "tool_calls";
   }
+  traceChunk(tr);
+  traceEnd(tr, "ok");
   return new Response(JSON.stringify({
     id: nextID("chatcmpl-byok-"),
     object: "chat.completion",
@@ -1084,8 +1159,10 @@ async function chatHandler(request, env, keyOverride) {
 // service) so an upstream error reaches the client with its real status as
 // a plain JSON error, not as a 200-event-stream.
 async function streamOpenAI(env, base, body, modelSent, keyOverride) {
+  const tr = traceStart("chat", base, true);
   const res = await postUpstream(env, base, "streamGenerateContent", body, true, keyOverride);
-  if (res.status !== 200) return openaiError(res.status, res.text);
+  traceUpstream(tr, res);
+  if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return openaiError(res.status, res.text); }
   return sseResponse(async (write) => {
     const id = nextID("chatcmpl-byok-");
     const created = Math.floor(Date.now() / 1000);
@@ -1093,6 +1170,7 @@ async function streamOpenAI(env, base, body, modelSent, keyOverride) {
     let usagePrompt = 0, usageCompletion = 0, usageTotal = 0;
 
     const emit = (delta, fin) => {
+      traceChunk(tr);
       write("data: " + JSON.stringify({
         id, object: "chat.completion.chunk", created, model: modelSent,
         choices: [{ index: 0, delta, finish_reason: fin === undefined ? null : fin }],
@@ -1149,6 +1227,7 @@ async function streamOpenAI(env, base, body, modelSent, keyOverride) {
       usage: { prompt_tokens: usagePrompt, completion_tokens: usageCompletion, total_tokens: usageTotal },
     }) + "\n\n");
     write("data: [DONE]\n\n");
+    traceEnd(tr, "ok");
   });
 }
 
@@ -1179,7 +1258,9 @@ function splitForMode(text, mode) {
 
 // fakeStreamOpenAI: non-stream upstream call, then paced SSE replay.
 async function fakeStreamOpenAI(request, env, base, body, modelSent, keyOverride, spec) {
+  const tr = traceStart("fakestream", base, true);
   const res = await postUpstream(env, base, "generateContent", body, false, keyOverride);
+  traceUpstream(tr, res);
   if (res.status !== 200) return openaiError(res.status, res.text);
   const gr = await res.resp.json().catch(() => null);
   if (!gr) return openaiError(502, "upstream parse error");
@@ -1189,6 +1270,7 @@ async function fakeStreamOpenAI(request, env, base, body, modelSent, keyOverride
     const id = nextID("chatcmpl-byok-");
     const created = Math.floor(Date.now() / 1000);
     const emit = (delta, fin) => {
+      traceChunk(tr);
       write("data: " + JSON.stringify({
         id, object: "chat.completion.chunk", created, model: modelSent,
         choices: [{ index: 0, delta, finish_reason: fin === undefined ? null : fin }],
@@ -1229,6 +1311,7 @@ async function fakeStreamOpenAI(request, env, base, body, modelSent, keyOverride
       },
     }) + "\n\n");
     write("data: [DONE]\n\n");
+    traceEnd(tr, "ok");
   });
 }
 
@@ -1392,10 +1475,12 @@ async function anthropicMessages(request, env, keyOverride) {
   }
   if (req.stream) return anthropicStream(env, base, body, req.model, keyOverride);
 
+  const tr = traceStart("messages", base, false);
   const res = await postUpstream(env, base, "generateContent", body, false, keyOverride);
-  if (res.status !== 200) return anthropicError(res.status, "api_error", res.text);
+  traceUpstream(tr, res);
+  if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return anthropicError(res.status, "api_error", res.text); }
   const gr = await res.resp.json().catch(() => null);
-  if (!gr) return anthropicError(502, "api_error", "upstream parse error");
+  if (!gr) { traceEnd(tr, "network_error", "upstream parse error"); return anthropicError(502, "api_error", "upstream parse error"); }
   const { content, reasoning, finish, calls } = extractAll(gr);
   const blocks = [];
   if (reasoning) blocks.push({ type: "thinking", thinking: reasoning, signature: "" });
@@ -1406,6 +1491,8 @@ async function anthropicMessages(request, env, keyOverride) {
     blocks.push({ type: "tool_use", id: cid, name: c.name, input: c.args || {} });
   });
   if (blocks.length === 0) blocks.push({ type: "text", text: "" });
+  traceChunk(tr);
+  traceEnd(tr, "ok");
   return new Response(JSON.stringify({
     id: nextID("msg_byok_"),
     type: "message",
@@ -1423,11 +1510,14 @@ async function anthropicMessages(request, env, keyOverride) {
 
 function anthropicStream(env, base, body, modelSent, keyOverride) {
   // Upstream first (see streamOpenAI note) so errors keep their status.
+  const tr = traceStart("messages", base, true);
   return postUpstream(env, base, "streamGenerateContent", body, true, keyOverride).then((res) => {
-    if (res.status !== 200) return anthropicError(res.status, "api_error", res.text);
+    traceUpstream(tr, res);
+    if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return anthropicError(res.status, "api_error", res.text); }
     return sseResponse(async (write) => {
     const msgID = nextID("msg_byok_");
     const emit = (event, data) => {
+      traceChunk(tr);
       write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     emit("message_start", {
@@ -1525,6 +1615,7 @@ function anthropicStream(env, base, body, modelSent, keyOverride) {
       usage: { input_tokens: usagePrompt, output_tokens: usageCompletion },
     });
     emit("message_stop", { type: "message_stop" });
+    traceEnd(tr, "ok");
     });
   });
 }
@@ -1693,10 +1784,12 @@ async function openaiResponses(request, env, keyOverride) {
   }
   if (req.stream) return responsesStream(env, base, body, req.model, keyOverride);
 
+  const tr = traceStart("responses", base, false);
   const res = await postUpstream(env, base, "generateContent", body, false, keyOverride);
-  if (res.status !== 200) return openaiError(res.status, res.text);
+  traceUpstream(tr, res);
+  if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return openaiError(res.status, res.text); }
   const gr = await res.resp.json().catch(() => null);
-  if (!gr) return openaiError(502, "upstream parse error");
+  if (!gr) { traceEnd(tr, "network_error", "upstream parse error"); return openaiError(502, "upstream parse error"); }
   const { content, reasoning, finish, calls } = extractAll(gr);
   const resp = buildResponseObject(
     req.model, content, reasoning, finish, calls,
@@ -1704,18 +1797,23 @@ async function openaiResponses(request, env, keyOverride) {
     (gr.usageMetadata && gr.usageMetadata.candidatesTokenCount) || 0,
     (gr.usageMetadata && gr.usageMetadata.totalTokenCount) || 0,
   );
+  traceChunk(tr);
+  traceEnd(tr, "ok");
   return new Response(JSON.stringify(resp), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
 function responsesStream(env, base, body, modelSent, keyOverride) {
   // Upstream first (see streamOpenAI note) so errors keep their status.
+  const tr = traceStart("responses", base, true);
   return postUpstream(env, base, "streamGenerateContent", body, true, keyOverride).then((res) => {
-    if (res.status !== 200) return openaiError(res.status, res.text);
+    traceUpstream(tr, res);
+    if (res.status !== 200) { traceEnd(tr, "upstream_error", res.text); return openaiError(res.status, res.text); }
     return sseResponse(async (write) => {
     const respID = nextID("resp_byok_");
     const msgID = nextID("msg_byok_");
     const rsID = "rs" + msgID.slice(3);
     const emit = (event, data) => {
+      traceChunk(tr);
       write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     const createdAt = Math.floor(Date.now() / 1000);
@@ -1867,6 +1965,7 @@ function responsesStream(env, base, body, modelSent, keyOverride) {
     fin.id = respID;
     fin.created_at = createdAt;
     emit("response.completed", { type: "response.completed", response: fin });
+    traceEnd(tr, "ok");
     });
   });
 }
@@ -1939,18 +2038,24 @@ async function geminiHandler(request, env, keyOverride) {
     delete body.safetySettings;
   }
 
+  const tr = traceStart("gemini", base, stream);
   const res = await postUpstream(env, base, act, body, stream, keyOverride);
+  traceUpstream(tr, res);
   if (res.status !== 200) {
+    traceEnd(tr, "upstream_error", res.text);
     return new Response(res.text, { status: res.status, headers: { "Content-Type": "application/json" } });
   }
   if (stream) {
     // Raw SSE relay — every upstream line is forwarded as-is.
     return sseResponse(async (write) => {
       for await (const line of upstreamLines(res.resp)) {
+        traceChunk(tr);
         write(line + "\n");
       }
+      traceEnd(tr, "ok");
     });
   }
+  traceChunk(tr);
   return new Response(await res.resp.text(), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
@@ -1962,6 +2067,7 @@ function healthHandler(env) {
   const out = {
     ok: true, service: "byok-worker", upstream: "vertex-publishers-express",
     models: modelList.length, keys: pool.keys.length,
+    last_requests: traceViews(),
   };
   return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
 }

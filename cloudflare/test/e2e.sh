@@ -192,6 +192,19 @@ lastcheck "flip landed on ai-studio route" 'b["path"].startswith("/v1beta/models
 curl -s -m 20 $B/v1/chat/completions -H "$AUTH" -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"please SALVAGE this"}]}' > /tmp/render/w.json
 rcheck "503-with-answer salvaged as 200" /tmp/render/w.json 'd["choices"][0]["message"]["content"]=="Salvaged completion"'
 
+echo "=== L2. last-request trace ==="
+curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AQ.tracekey1' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json
+rcheck "trace: request completes" /tmp/render/w.json 'd["choices"][0]["message"]["content"]=="Hello from mock"'
+curl -s -m 10 $B/health > /tmp/render/h.json
+rcheck "trace: /health carries last_requests" /tmp/render/h.json 'len(d["last_requests"])>0'
+rcheck "trace: key=vr:last4, chunks=1, outcome=ok, status=200" /tmp/render/h.json 'd["last_requests"][0]["key"]=="vr:key1" and d["last_requests"][0]["chunks"]==1 and d["last_requests"][0]["outcome"]=="ok" and d["last_requests"][0]["status"]==200 and d["last_requests"][0]["attempts"]>=1'
+curl -s -m 20 -N $B/v1/chat/completions -H 'Authorization: Bearer AQ.tracekey1' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}],"stream":true}' > /tmp/render/sse.txt
+curl -s -m 10 $B/health > /tmp/render/h.json
+rcheck "trace: stream surface, chunks>1" /tmp/render/h.json 'd["last_requests"][0]["stream"]==True and d["last_requests"][0]["chunks"]>1 and d["last_requests"][0]["outcome"]=="ok"'
+curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AIzaTraceKey99' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json
+curl -s -m 10 $B/health > /tmp/render/h.json
+rcheck "trace: ai-studio key label ai:last4" /tmp/render/h.json 'd["last_requests"][0]["key"]=="ai:ey99"'
+
 echo "=== M. method/CORS + fakestream ==="
 check "GET /v1/messages → 405 (auth runs first, like the Go service)" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $B/v1/messages -H "$AUTH")" = "405" ] && echo 1 || echo 0)"
 check "GET /v1/responses → 405" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $B/v1/responses -H "$AUTH")" = "405" ] && echo 1 || echo 0)"
