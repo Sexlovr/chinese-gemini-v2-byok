@@ -14,12 +14,12 @@ import (
 )
 
 type keyState struct {
-	key          string
+	key           string
 	cooldownUntil time.Time
-	failures     int       // consecutive failures (any kind)
-	quotaHits    int       // total 429/quota events
-	lastUsed     time.Time
-	lastError    string
+	failures      int // consecutive failures (any kind)
+	quotaHits     int // total 429/quota events
+	lastUsed      time.Time
+	lastError     string
 }
 
 type keyPool struct {
@@ -130,8 +130,8 @@ func (p *keyPool) stats() []map[string]any {
 			state = "probe-eligible" // cooldown expired, awaiting test
 		}
 		entry := map[string]any{
-			"key":    keyPreview(ks.key),
-			"state":  state,
+			"key":       keyPreview(ks.key),
+			"state":     state,
 			"quotaHits": ks.quotaHits,
 			"failures":  ks.failures,
 		}

@@ -47,6 +47,8 @@ td{padding:8px;border-bottom:1px solid var(--line);font-size:13px;vertical-align
 .bar{display:flex;justify-content:space-between;align-items:center;}
 .mono{font-family:ui-monospace,Consolas,monospace;}
 .errline{color:var(--dim);font-size:11px;}
+.badge.inflight{background:rgba(79,140,255,.15);color:var(--acc);}
+.errcell{color:var(--dim);font-size:11px;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 </style>
 </head>
 <body>
@@ -68,6 +70,26 @@ td{padding:8px;border-bottom:1px solid var(--line);font-size:13px;vertical-align
   </div>
 
   <div class="card"><div class="stats" id="stats"></div></div>
+
+  <h2>Last Requests</h2>
+  <div id="traces"></div>
+
+  <h2>Routing &amp; Timeouts</h2>
+  <div class="card">
+    <form id="settingsForm">
+      <label class="chk"><input type="checkbox" id="sTor" checked> route vertex through tor fronts</label>
+      <label>tor front URLs — comma / newline list, each may carry ?key=SECRET</label>
+      <textarea id="sTorFronts" class="mono" placeholder="https://front1.example?key=shh,https://front2.example"></textarea>
+      <div class="row">
+        <div><label>race copies per front (1-8)</label><input type="number" id="sCopies" min="1" max="8" value="3"></div>
+        <div><label>upstream timeout, seconds (30-600)</label><input type="number" id="sTimeout" min="30" max="600" value="300"></div>
+      </div>
+      <button type="submit" id="saveSettingsBtn">Save settings</button>
+      <button type="button" class="ghost" onclick="resetSettings()">Reload current</button>
+      <span class="sub" style="margin-left:6px">applied live, no redeploy · AI Studio always dials direct · race = every front &times; copies, first 200 wins</span>
+      <div id="settingsMsg" class="msg"></div>
+    </form>
+  </div>
 
   <h2>Key Pools</h2>
   <div id="pools"></div>
@@ -119,11 +141,12 @@ td{padding:8px;border-bottom:1px solid var(--line);font-size:13px;vertical-align
     </form>
   </div>
 
-  <div class="sub" style="margin-top:18px">safety settings forced OFF on every upstream call · unknown models rejected · upstream keys masked everywhere · pools persist in DATA_DIR · login rate-limited 5/5min</div>
+  <div class="sub" style="margin-top:18px">safety settings forced OFF on every upstream call · unknown models rejected · key labels vr:1234 / ai:5678 = vertex / ai-studio, last 4 chars · routing + timeout controls apply live and persist in DATA_DIR · login rate-limited 5/5min</div>
 </div>
 
 <script>
 var editing = false;
+var settingsDirty = false;
 
 function el(id){ return document.getElementById(id); }
 function showMsg(id, cls, txt){ var m = el(id); m.className = 'msg ' + cls; m.textContent = txt; m.style.display = 'block'; }
@@ -156,6 +179,8 @@ function load(){
     if (x.s === 401) { showLogin(); return; }
     if (x.s !== 200) return;
     renderStats(x.j);
+    renderTraces(x.j.lastRequests || []);
+    renderSettings(x.j.settings);
     renderPools(x.j.pools || []);
   });
 }
@@ -182,8 +207,71 @@ function renderStats(s){
   html += stat(st.loginRejects, 'login rejects');
   var up = st.uptimeSec || 0;
   html += stat(Math.floor(up/3600) + 'h ' + Math.floor((up%3600)/60) + 'm', 'uptime');
-  if (s.tor && s.tor.enabled) html += stat(s.tor.exitIP || '...', 'tor exit');
+  if (s.tor){
+    if (s.tor.frontCount) html += stat(s.tor.frontCount, 'tor racers');
+    if (s.tor.enabled) html += stat(s.tor.exitIP || '...', 'tor exit');
+  }
   el('stats').innerHTML = html;
+}
+
+function ago(ts){
+  if (!ts) return '';
+  var d = Date.parse(ts);
+  if (isNaN(d)) return String(ts);
+  var s = Math.max(0, Math.floor((Date.now() - d) / 1000));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  return Math.floor(s / 3600) + 'h ago';
+}
+
+function fmtDur(ms){
+  if (typeof ms !== 'number' || isNaN(ms)) return '·';
+  if (ms < 1000) return ms + 'ms';
+  return (ms / 1000).toFixed(1) + 's';
+}
+
+function renderTraces(list){
+  var host = el('traces');
+  if (!list || !list.length){
+    host.innerHTML = '<div class="card sub">no requests yet — every client request lands here: key label (vr:1234 / ai:5678), egress (direct / tor front), chunks delivered to the client, upstream status, duration and outcome (ok / hung / stalled / error).</div>';
+    return;
+  }
+  var rows = '';
+  for (var i = 0; i < list.length; i++){
+    var t = list[i];
+    var oc = t.outcome || '';
+    var cls = oc === 'ok' ? 'healthy' : (oc === 'in-flight' ? 'inflight' : (oc === 'hung-no-first-byte' || oc === 'stalled-mid-stream' ? 'cooling' : (oc ? 'dead' : '')));
+    var err = t.error ? String(t.error) : '';
+    rows += '<tr>'
+      + '<td class="key">#' + (t.id != null ? t.id : '') + '</td>'
+      + '<td class="key">' + esc(ago(t.ts)) + '</td>'
+      + '<td>' + esc(t.surface || '') + '</td>'
+      + '<td class="key">' + esc(t.model || '') + '</td>'
+      + '<td class="key">' + esc(t.key || '-') + '</td>'
+      + '<td class="key">' + esc(t.via || '') + '</td>'
+      + '<td class="key">' + (t.status ? t.status : '·') + '</td>'
+      + '<td class="key">' + (t.chunks != null ? t.chunks : '·') + '</td>'
+      + '<td class="key">' + esc(fmtDur(t.durationMs)) + '</td>'
+      + '<td>' + (cls ? '<span class="badge ' + cls + '">' + esc(oc) + '</span>' : esc(oc)) + '</td>'
+      + '<td class="errcell" title="' + esc(err) + '">' + esc(err) + '</td>'
+      + '</tr>';
+  }
+  host.innerHTML = '<div class="card"><table>'
+    + '<tr><th>#</th><th>when</th><th>surface</th><th>model</th><th>key</th><th>via</th><th>upstream</th><th>chunks</th><th>dur</th><th>outcome</th><th>error</th></tr>'
+    + rows + '</table></div>';
+}
+
+function renderSettings(s){
+  if (!s || settingsDirty || anyInputFocused()) return;
+  el('sTor').checked = !!s.torEnabled;
+  el('sTorFronts').value = (s.torFronts || '').replace(/\n/g, ', ');
+  el('sCopies').value = s.torCopies || 3;
+  el('sTimeout').value = s.timeoutSec || 300;
+}
+
+function resetSettings(){
+  settingsDirty = false;
+  api('/admin/api/state', null, function(x){ if (x.s === 200) renderSettings(x.j.settings); });
 }
 
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -256,6 +344,27 @@ function editPool(i){
   el('saveBtn').textContent = 'Update pool';
   window.scrollTo(0, document.body.scrollHeight);
 }
+
+var settingsFields = ['sTor', 'sTorFronts', 'sCopies', 'sTimeout'];
+for (var fi = 0; fi < settingsFields.length; fi++){
+  el(settingsFields[fi]).addEventListener('input', function(){ settingsDirty = true; });
+  el(settingsFields[fi]).addEventListener('change', function(){ settingsDirty = true; });
+}
+
+el('settingsForm').addEventListener('submit', function(ev){
+  ev.preventDefault();
+  hideMsg('settingsMsg');
+  var body = {
+    torEnabled: el('sTor').checked,
+    torFronts: el('sTorFronts').value,
+    torCopies: parseInt(el('sCopies').value || '3', 10),
+    timeoutSec: parseInt(el('sTimeout').value || '300', 10)
+  };
+  api('/admin/api/settings', body, function(x){
+    if (x.s === 200){ settingsDirty = false; showMsg('settingsMsg', 'ok', 'settings applied live'); load(); }
+    else { showMsg('settingsMsg', 'err', (x.j && x.j.error) || 'save failed'); }
+  });
+});
 
 el('poolForm').addEventListener('submit', function(ev){
   ev.preventDefault();

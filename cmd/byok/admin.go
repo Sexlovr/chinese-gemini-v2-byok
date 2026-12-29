@@ -151,12 +151,25 @@ func adminState(w http.ResponseWriter, r *http.Request) {
 		"stats": map[string]any{
 			"pools": poolsN, "keys": keysN, "models": len(modelList),
 			"requests": reqTotal.Load(),
-			"logins":     loginOKs.Load(), "loginRejects": loginReject.Load(),
+			"logins":   loginOKs.Load(), "loginRejects": loginReject.Load(),
 			"uptimeSec": int64(time.Since(startTime).Seconds()),
 		},
 	}
+	v["settings"] = mgr.liveSettings()
+	v["lastRequests"] = traceViews()
+	ti := map[string]any{}
 	if tor != nil {
-		v["tor"] = map[string]any{"enabled": true, "exitIP": tor.exitIP()}
+		ti["enabled"] = true
+		ti["socks"] = tor.socksAddr
+		ti["exitIP"] = tor.exitIP()
+	}
+	if fronts := activeTorFronts(); len(fronts) > 0 {
+		ti["fronts"] = torFrontURLs()
+		ti["frontCount"] = len(fronts)
+		ti["vertexOnly"] = true
+	}
+	if len(ti) > 0 {
+		v["tor"] = ti
 	}
 	adminOK(w, v)
 }
@@ -184,7 +197,7 @@ func adminPoolUpsert(w http.ResponseWriter, r *http.Request) {
 	cfg := PoolConfig{
 		ID: q.ID, Name: q.Name, ClientKey: q.ClientKey,
 		UpstreamKeys: parseKeysVar(q.UpstreamKeys),
-		RoundRobin: q.RoundRobin, RetryOnError: q.RetryOnError, MaxRetries: q.MaxRetries,
+		RoundRobin:   q.RoundRobin, RetryOnError: q.RetryOnError, MaxRetries: q.MaxRetries,
 		RaceMode: q.RaceMode, RaceWidth: q.RaceWidth, CooldownMin: q.CooldownMinutes,
 	}
 	id, err := mgr.upsertPool(cfg)
@@ -229,6 +242,22 @@ func adminPoolReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adminOK(w, map[string]bool{"ok": true})
+}
+
+// adminSettings applies runtime routing/timeout controls from the
+// dashboard: tor fronts + race copies + upstream deadline — persisted and
+// applied live, no redeploy.
+func adminSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		adminErr(w, 405, "POST only")
+		return
+	}
+	var q RuntimeSettings
+	if !readJSON(w, r, &q) {
+		return
+	}
+	s := mgr.updateSettings(q)
+	adminOK(w, map[string]any{"ok": true, "settings": s})
 }
 
 func adminPassword(w http.ResponseWriter, r *http.Request) {
