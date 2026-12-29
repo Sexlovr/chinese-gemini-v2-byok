@@ -9,3 +9,6 @@ errors/
 logs/
 *.tmp
 *.log
+
+# build artifact
+cmd/byok/byok
