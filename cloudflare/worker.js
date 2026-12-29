@@ -401,6 +401,11 @@ function sigStoreSet(id, sig) {
 
 const byokProv = new Map(); // bare key → auto-detected provider
 
+// byokRobin rotates the starting index of client-supplied multi-key BYOK
+// credentials ACROSS requests, so byokKeys[0] doesn't take 100% of the
+// traffic (the per-request `i` counter used to restart at 0 every call).
+let byokRobin = 0;
+
 // Static pool (VERTEX_KEYS/VERTEX_KEY/AI_STUDIO_KEYS env): in-isolate
 // round-robin with 15m quota cooldowns and dead-marking after 5 failures.
 const pool = {
@@ -848,11 +853,13 @@ async function postUpstream(env, model, action, body, stream, keyOverride) {
   const attempts = 10;
   let lastKey = "";
   const quotaLocal = new Set();
+  // Cross-request round-robin: each request starts at the next key in line.
+  const byokStart = byokKeys.length > 0 ? byokRobin++ % byokKeys.length : 0;
 
   for (let i = 0; i < attempts; i++) {
     let upKey = "";
     if (byokKeys.length > 0) {
-      upKey = byokKeys[i % byokKeys.length];
+      upKey = byokKeys[(byokStart + i) % byokKeys.length];
       if (quotaLocal.has(upKey)) {
         for (const k of byokKeys) if (!quotaLocal.has(k)) { upKey = k; break; }
       }

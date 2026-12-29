@@ -48,6 +48,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -101,6 +102,11 @@ var modelList = []string{
 var clientKeys []string
 var upstreamKeys []string
 var pool *keyPool // replaces blind round-robin
+
+// byokRobin rotates the starting index of client-supplied multi-key BYOK
+// credentials ACROSS requests, so byokKeys[0] doesn't eat 100% of the traffic
+// (the per-request `i` counter alone used to restart at 0 on every call).
+var byokRobin atomic.Uint64
 
 // Key selection lives in pool.go (keyPool.pick with per-key cooldown).
 
@@ -298,8 +304,10 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 		return dynPool.serve(model, action, raw, stream)
 	}
 	// Multi-key BYOK credential: the auth channel normalizes "ai=k1,k2;vr=k3"
-	// into comma-joined tagged keys — rotate across them per attempt, skewing
-	// away from keys that quota'd earlier in THIS request.
+	// into comma-joined tagged keys — round-robin ACROSS requests (byokRobin
+	// rotates the starting index each request so key[0] doesn't eat 100% of
+	// the traffic), rotating further per attempt and skewing away from keys
+	// that quota'd earlier in THIS request.
 	var byokKeys []string
 	if keyOverride != "" {
 		byokKeys = splitComma(keyOverride)
@@ -307,10 +315,14 @@ func postUpstream(model, action string, body any, stream bool, keyOverride strin
 	const attempts = 10
 	var lastKey string // when every pool key is cooling mid-retry, keep hammering this one
 	quotaLocal := map[string]bool{}
+	byokStart := 0
+	if len(byokKeys) > 0 {
+		byokStart = int(byokRobin.Add(1)-1) % len(byokKeys)
+	}
 	for i := 0; i < attempts; i++ {
 		var upKey string
 		if len(byokKeys) > 0 {
-			upKey = byokKeys[i%len(byokKeys)]
+			upKey = byokKeys[(byokStart+i)%len(byokKeys)]
 			if quotaLocal[upKey] {
 				for _, k := range byokKeys {
 					if !quotaLocal[k] {

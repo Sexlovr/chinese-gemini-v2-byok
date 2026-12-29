@@ -159,6 +159,31 @@ lastcheck "x-api-key channel forwarded" 'b["keyHeader"]=="AQ.altchannel"'
 curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AQ.deadkey,AQ.alivekey' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json
 rcheck "multi-key BYOK rotates past dead key" /tmp/render/w.json 'd["choices"][0]["message"]["content"]=="Hello from mock"'
 lastcheck "rotation landed on AQ.alivekey" 'b["keyHeader"]=="AQ.alivekey"'
+# Cross-request round-robin: three sequential requests with a 3-key BYOK
+# credential must advance through the key ring (NOT sticky on one key).
+# Robust to any starting offset: asserts consecutive hits follow the ring
+# rr1 -> rr2 -> rr3 -> rr1 cyclically.
+rr_all=1
+prev=""
+for i in 1 2 3; do
+  curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AQ.rr1,AQ.rr2,AQ.rr3' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json
+  curl -s -m 10 $MOCK/__last > /tmp/render/worker-last.json
+  if ! EXPR="b[\"keyHeader\"].startswith(\"AQ.rr\")" python3 -c 'import json,os,sys
+b=json.load(open("/tmp/render/worker-last.json"))
+sys.exit(0 if eval(os.environ["EXPR"]) else 1)'; then
+    rr_all=0; break
+  fi
+  cur=$(python3 -c 'import json; print(json.load(open("/tmp/render/worker-last.json"))["keyHeader"])')
+  if [ -n "$prev" ]; then
+    ok=0
+    case "$prev:$cur" in
+      "AQ.rr1:AQ.rr2"|"AQ.rr2:AQ.rr3"|"AQ.rr3:AQ.rr1") ok=1;;
+    esac
+    [ "$ok" = "1" ] || { rr_all=0; echo "  (rr break: $prev -> $cur)"; }
+  fi
+  prev="$cur"
+done
+check "multi-key BYOK round-robins across requests (cyclic ring)" "$rr_all"
 curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AQ.retry-me' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json
 rcheck "429 retried to 200" /tmp/render/w.json 'd["choices"][0]["message"]["content"]=="Hello from mock"'
 curl -s -m 20 $B/v1/chat/completions -H 'Authorization: Bearer AQ.wrongprov' -H "$CT" -d '{"model":"gemini-3.5-flash","messages":[{"role":"user","content":"hi"}]}' > /tmp/render/w.json

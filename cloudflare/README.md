@@ -58,7 +58,7 @@ replay. Example: `gemini-4-neon-xhigh`, `gemini-3.5-flash-search`.
 Any of `?key=`, `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`:
 
 - single key: `AQ.x…` (Vertex) or `AIza…` (AI Studio)
-- comma list: `AQ.k1,AQ.k2` (rotated per retry on per-key failures)
+- comma list: `AQ.k1,AQ.k2` (round-robin across requests + rotate-on-retry for per-key failures)
 - section form: `ai=k1,k2;vr=k3`
 - explicit tags: `ai:KEY` / `vr:KEY`
 
